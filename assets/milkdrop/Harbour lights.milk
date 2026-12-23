@@ -1,0 +1,42 @@
+[preset00]
+fRating=4
+fGammaAdj=1.6
+fDecay=0.965
+fVideoEchoZoom=1
+fVideoEchoAlpha=0
+nVideoEchoOrientation=0
+nWaveMode=6
+bAdditiveWaves=1
+bWaveDots=0
+bWaveThick=1
+bMaximizeWaveColor=1
+bTexWrap=1
+fWaveAlpha=0.9
+fWaveScale=1.1
+fWaveSmoothing=0.7
+zoom=1.0
+rot=0
+cx=0.5
+cy=0.5
+dx=0
+dy=0
+warp=0.02
+sx=1
+sy=1
+wave_r=1
+wave_g=0.5
+wave_b=0.2
+wave_x=0.5
+wave_y=0.55
+nMotionVectorsX=0
+nMotionVectorsY=0
+per_frame_1=q1 = q1*0.9 + bass_att*0.1;
+per_frame_2=wave_r = 0.8 + 0.2*sin(time*0.31);
+per_frame_3=wave_g = 0.42 + 0.25*sin(time*0.23+1.1);
+per_frame_4=wave_b = 0.25 + 0.25*sin(time*0.17+2.4);
+per_frame_5=wave_y = 0.55 + 0.02*sin(time*0.6);
+per_frame_6=q1 = bass_att;
+per_pixel_1=low = above(y,0.5);
+per_pixel_2=dy = if(low, -0.006 - 0.006*(y-0.5), 0.004);
+per_pixel_3=dx = if(low, 0.0035*sin(y*90 + time*3)*q1, 0.0006*sin(x*20+time));
+per_pixel_4=sx = if(low, 1.0 - 0.006*(y-0.5), 1.0);

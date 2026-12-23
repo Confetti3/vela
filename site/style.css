@@ -1,0 +1,105 @@
+@font-face { font-family: Departure; src: url(fonts/departure.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Hanken; src: url(fonts/hanken.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Hanken; src: url(fonts/hanken-bold.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+
+:root {
+  --page: #0e1016; --surface: #141720; --raised: #1d212c; --text: #f5f1e4; --second: #bdbaae; --line: #2b303d;
+  --orange: #ff6b1a; --plum: #8f2d56; --navy: #11152b; --pad: clamp(18px, 4vw, 56px);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: var(--page); scroll-behavior: smooth; }
+body { font: 1.125rem/1.5 Hanken, system-ui, sans-serif; color: var(--second); }
+canvas { display: block; image-rendering: pixelated; }
+img { display: block; width: 100%; height: auto; }
+a { color: inherit; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+h1, h2, .brand { font-family: Departure, monospace; font-weight: 400; color: var(--text); }
+h2 { font-size: 1.75rem; line-height: 1.15; }
+p, dd, figcaption { text-wrap: pretty; }
+
+header { display: flex; justify-content: space-between; align-items: center; height: 60px; padding: 0 var(--pad); }
+.brand { display: flex; align-items: center; gap: 12px; font-size: 1.375rem; text-decoration: none; }
+.brand img { width: 24px; image-rendering: pixelated; }
+nav { display: flex; align-items: center; gap: 28px; font-size: 1rem; }
+nav a { text-underline-offset: 5px; text-decoration-color: transparent; }
+nav a:hover { color: var(--text); text-decoration-color: var(--orange); }
+
+.sea { position: relative; height: clamp(420px, 100svh - 60px - 190px, 760px); overflow: hidden; background: var(--navy); }
+#sea { cursor: pointer; }
+#air, #drift { position: absolute; left: 0; pointer-events: none; }
+#air { top: 0; }
+#drift { bottom: 0; }
+.intro { position: absolute; top: clamp(44px, 9%, 90px); left: var(--pad); right: var(--pad); color: var(--text); pointer-events: none; }
+h1 { margin-left: -0.06em; font-size: clamp(5.5rem, 11vw, 9.625rem); line-height: 0.8; }
+.tag { width: fit-content; margin-top: 30px; padding: 14px 18px; background: var(--ink, #0e1016); font: clamp(1.0625rem, 2vw, 1.71875rem)/1.25 Departure, monospace; }
+
+.helm { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 24px 48px; padding: 28px var(--pad) 32px; border-bottom: 1px solid var(--line); }
+.helm h2 { font-size: 1.375rem; margin-bottom: 14px; }
+.helm p { margin-top: 14px; font-size: 1rem; }
+.mates, .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mates { margin-left: -9px; }
+.mates button { padding: 9px; border-bottom: 3px solid transparent; }
+.mates canvas { width: 40px; height: 36px; }
+.mates button:hover { background: var(--raised); }
+.mates [aria-pressed="true"] { border-color: var(--orange); }
+.chips button { height: 42px; padding: 0 15px; font-size: 1rem; border: 1px solid var(--line); color: var(--text); }
+.chips button:hover { background: var(--raised); }
+.chips [aria-pressed="true"], .chips [aria-pressed="true"]:hover { background: var(--text); color: var(--page); border-color: var(--text); }
+
+/* Blocks of different sizes that touch, like the ones on Vela's first page. */
+.mosaic { display: grid; grid-template-columns: repeat(12, 1fr); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+.mosaic > * { background: var(--page); }
+.window { grid-column: span 8; }
+.note { grid-column: span 4; display: flex; flex-direction: column; justify-content: flex-end; gap: 14px; padding: 32px var(--pad) 32px 32px; }
+.note + .note { padding-left: var(--pad); padding-right: 32px; background: var(--plum); color: var(--text); }
+.mosaic .orange { background: var(--orange); color: var(--page); }
+.orange h2 { color: var(--page); }
+.stage { grid-column: span 8; }
+.stage img, .window img { height: 100%; object-fit: cover; object-position: left top; }
+.sky { grid-column: span 5; }
+.log { grid-column: span 7; }
+.sky, .log { display: flex; flex-direction: column; }
+.mosaic .sky { background: var(--navy); }
+.sky img, .log img { aspect-ratio: auto; height: clamp(240px, 29vw, 460px); object-fit: cover; object-position: left top; }
+figcaption { padding: 24px 32px 32px; max-width: 38rem; }
+.sky figcaption { padding-left: var(--pad); }
+figcaption b { color: var(--text); }
+
+.details { display: grid; grid-template-columns: 4fr 8fr; gap: 32px; padding: 88px var(--pad); }
+.details dl { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 48px; }
+dt { font-weight: 700; color: var(--text); }
+
+.support { padding-top: 0; }
+.support > div { display: flex; align-items: center; gap: 28px; color: var(--text); }
+.mug img { width: 24px; image-rendering: pixelated; }
+.support .mug img { width: 72px; }
+.mug:hover img { transform: translateY(-3px); }
+.links { display: flex; gap: 24px; margin-top: 10px; }
+
+.deep { position: relative; overflow: hidden; padding-top: 170px; }
+.deep div { position: absolute; top: 24px; left: var(--pad); right: var(--pad); max-width: 30rem; }
+.deep p, .deep li { margin-top: 14px; color: var(--text); }
+.get { list-style: none; }
+.get a, .links a { font-weight: 700; text-decoration-color: var(--orange); text-decoration-thickness: 3px; text-underline-offset: 5px; }
+.get a:hover, .links a:hover { background: var(--orange); color: var(--page); }
+
+@media (max-width: 860px) {
+  .sea { height: clamp(430px, 66svh, 620px); }
+  .mosaic > * { grid-column: 1 / -1; }
+  .mosaic .note, .mosaic figcaption { padding: 28px var(--pad) 32px; }
+  .window img, .stage img { height: auto; }
+  .details { grid-template-columns: 1fr; padding-block: 56px; }
+  .deep { padding-top: 390px; }
+}
+@media (max-width: 560px) {
+  body { font-size: 1.0625rem; }
+  nav { gap: 16px; }
+  nav a:first-child { display: none; }
+  .details dl { grid-template-columns: 1fr; gap: 22px; }
+  .tag { margin-top: 20px; padding: 10px 14px; }
+  .mates { display: grid; grid-template-columns: repeat(8, 1fr); gap: 0; margin: 0; }
+  .mates button { padding: 6px 2px; }
+  .mates canvas { width: 30px; height: 27px; margin: auto; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

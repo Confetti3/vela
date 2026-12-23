@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vela, a music player for Windows, Mac and Linux</title>
+<meta name="description" content="A pixel-art music player for Windows, Mac and Linux. It plays the music files on your computer and songs from YouTube.">
+<meta name="theme-color" content="#0e1016">
+<meta property="og:title" content="Vela, a music player for Windows, Mac and Linux">
+<meta property="og:description" content="A pixel-art music player for Windows, Mac and Linux. It plays the music files on your computer and songs from YouTube.">
+<meta property="og:image" content="https://velakelpie.com/img/card.png">
+<link rel="canonical" href="https://velakelpie.com/">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#top"><img src="img/logo.png" width="24" height="24" alt=""><span>Vela</span></a>
+  <nav aria-label="On this page"><a href="#look">Screenshots</a><a href="#features">Features</a><a href="#download">Download</a><a class="mug" href="https://ko-fi.com/confetti3" title="Support Vela on Ko-fi"><img src="img/mug.svg" alt="Support Vela on Ko-fi"></a></nav>
+</header>
+<main id="top">
+  <section class="sea" id="harbour">
+    <canvas id="sea" aria-hidden="true"></canvas>
+    <canvas id="air" aria-hidden="true"></canvas>
+    <canvas id="drift" aria-hidden="true"></canvas>
+    <div class="intro">
+      <h1>Vela</h1>
+      <p class="tag">Your music. Your crew. One more song.</p>
+    </div>
+  </section>
+
+  <section class="helm">
+    <div class="who">
+      <h2>Crew</h2>
+      <div class="mates" id="mates"></div>
+      <p>Pick who sails. In Vela you unlock them by listening.</p>
+    </div>
+    <div class="when">
+      <h2>Season</h2>
+      <div class="chips" id="seasons"></div>
+      <p>Click the water to move the boat.</p>
+    </div>
+  </section>
+
+  <section class="mosaic" id="look">
+    <figure class="window"><img id="window" src="img/winter.webp" width="1920" height="1200" loading="lazy" alt="Vela's home page: the sea at the top, four blocks of colour, playlists down the side and the player along the bottom."></figure>
+    <div class="note orange"><h2>Home</h2><p>When it's night where you are, it's night in Vela. Snow piles up on the player in winter and leaves in autumn. Brush them off with your mouse.</p></div>
+    <div class="note"><h2>Stage</h2><p>Fill the window with the song. The boat leaves when it starts and lands when it ends, the waves move with the music, and the colors come from the cover.</p></div>
+    <figure class="stage"><img src="img/stage.webp" width="1920" height="990" loading="lazy" alt="A cat sails a boat over an orange night sea, below the cover and title of the playing song."></figure>
+    <figure class="sky"><img src="img/sky.webp" width="1512" height="900" loading="lazy" alt="A dark sky where each star carries an artist's name."><figcaption><b>Sky.</b> Every artist you have is a star. The ones that share playlists sit close together. Click one to play it.</figcaption></figure>
+    <figure class="log"><img src="img/logbook.webp" width="1512" height="750" loading="lazy" alt="Bars for thirty days of listening, and a clock of listening times."><figcaption><b>Logbook.</b> Listening time, plays, streaks and the hours you listen most. It stays on your computer.</figcaption></figure>
+  </section>
+
+  <section class="details" id="features">
+    <h2>Features</h2>
+    <dl>
+      <div><dt>Your files</dt><dd>They stay yours. Vela only reads them, and you don't need an account.</dd></div>
+      <div><dt>Formats</dt><dd>MP3, FLAC, Ogg Vorbis, WAV and M4A, with no gap between songs.</dd></div>
+      <div><dt>Discover</dt><dd>New albums from artists you play, and well-known ones by artists like them. Look up any album and play it.</dd></div>
+      <div><dt>YouTube</dt><dd>Play songs you have no file for, and bring your playlists. This needs the free program yt-dlp.</dd></div>
+      <div><dt>Playlists</dt><dd>Make your own, or import them from YouTube or a Spotify export.</dd></div>
+      <div><dt>MilkDrop</dt><dd>The old visuals, with thousands of presets you can download inside Vela.</dd></div>
+      <div><dt>Equalizer</dt><dd>Ten bands, plus crossfade and volume leveling.</dd></div>
+      <div><dt>Lyrics</dt><dd>Reads .lrc files next to your songs. It can look online if you turn that on.</dd></div>
+      <div><dt>Drift</dt><dd>Keeps playing related songs from your library when the queue ends.</dd></div>
+      <div><dt>Ctrl+K</dt><dd>Search songs, artists, albums, playlists and commands.</dd></div>
+    </dl>
+  </section>
+
+  <section class="details support">
+    <h2>Support Vela</h2>
+    <div>
+      <a class="mug" href="https://ko-fi.com/confetti3" tabindex="-1" aria-hidden="true"><img src="img/mug.svg" alt=""></a>
+      <div>
+        <p>Vela is free. If you like it, you can buy me a coffee.</p>
+        <p class="links"><a href="https://ko-fi.com/confetti3">Ko-fi</a><a href="https://x.com/kabiefox">Twitter</a><a href="https://github.com/Confetti3">GitHub</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="deep" id="download">
+    <canvas id="bed" aria-hidden="true"></canvas>
+    <div>
+      <h2>Download</h2>
+      <p>Pick your computer. Vela updates itself after that.</p>
+      <ul class="get">
+        <li><a href="https://github.com/Confetti3/vela/releases/latest/download/Vela-windows.exe">Windows</a> 10 or 11, 8 MB</li>
+        <li><a href="https://github.com/Confetti3/vela/releases/latest/download/Vela-mac.dmg">Mac</a> with an Apple or Intel chip, macOS 11 or later, 15 MB</li>
+        <li><a href="https://github.com/Confetti3/vela/releases/latest/download/Vela-linux.AppImage">Linux</a> as an AppImage, 10 MB, or a <a href="https://github.com/Confetti3/vela/releases/latest/download/Vela-linux.deb">.deb</a> for Debian and Ubuntu</li>
+      </ul>
+      <p>Windows may say it does not know Vela. Choose More info, then Run anyway. On a Mac, open Vela once, then allow it in System Settings under Privacy &amp; Security.</p>
+      <p>You found a Kelpie!</p>
+    </div>
+  </section>
+</main>
+<script src="pixel.js"></script>
+<script src="scenes.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

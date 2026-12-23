@@ -1,0 +1,10 @@
+target/
+
+# Never publish keys, sign-ins or anyone's playlists.
+client_secret*.json
+credentials*
+cookies*.txt
+*-login.bin
+*.csv
+*.zip
+.env*

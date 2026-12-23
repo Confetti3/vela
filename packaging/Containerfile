@@ -1,0 +1,8 @@
+# What packaging/linux.sh needs, with tools to try the result without a screen.
+FROM docker.io/library/ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config cmake python3 curl file \
+    ca-certificates libasound2-dev libssl-dev libgl-dev desktop-file-utils xvfb xauth libgl1-mesa-dri libegl1 \
+    libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-egl1 dbus fonts-dejavu-core
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy
+ENV PATH=/root/.cargo/bin:$PATH

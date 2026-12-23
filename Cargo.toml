@@ -1,0 +1,55 @@
+[package]
+name = "vela"
+version = "0.2.0"
+edition = "2024"
+description = "A local-first music player with a native interface"
+homepage = "https://velakelpie.com"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+csv = "1"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "persistence"] }
+egui = "0.38"
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+libloading = "0.8"
+memmap2 = "0.9"
+minisign-verify = "0.3"
+rfd = "0.18.0"
+rodio = { version = "0.21", default-features = false, features = ["playback", "mp3", "mp4", "flac", "vorbis", "wav", "symphonia-alac"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+symphonia = { version = "0.5", default-features = false }
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["gzip", "json", "native-tls"] }
+walkdir = "2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+tray-icon = { version = "0.28", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Windows has every letter these fonts would add.
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wayland", "x11"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

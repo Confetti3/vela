@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vela
+GenericName=Music Player
+Comment=Play your music files and songs from YouTube
+Exec=vela
+Icon=vela
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;youtube;playlist;lyrics;milkdrop;
+StartupWMClass=vela
