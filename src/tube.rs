@@ -250,7 +250,7 @@ struct Refused;
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("YouTube refused it. Trying again later may help")
+        f.write_str("YouTube refused it. An update of yt-dlp may help, or trying again later")
     }
 }
 
@@ -396,7 +396,8 @@ fn download(address: &str) -> Result<Arc<[u8]>> {
     let agent = crate::fetch::agent();
     let piece = |from: u64| -> Result<(u64, Vec<u8>)> {
         let mut last = None;
-        for wait in [0, 400, 1500] {
+        // A new address is often refused for its first second or so.
+        for wait in [0, 700, 1500] {
             std::thread::sleep(Duration::from_millis(wait));
             let range = format!("bytes={from}-{}", from + PIECE - 1);
             let read = || -> Result<(u64, Vec<u8>)> {
@@ -413,11 +414,11 @@ fn download(address: &str) -> Result<Arc<[u8]>> {
             };
             match read() {
                 Ok(done) => return Ok(done),
-                Err(error) if error.is::<Refused>() => return Err(error),
                 Err(error) => last = Some(error),
             }
         }
-        Err(last.context("no answer")?).context("the song did not arrive")
+        let error = last.context("no answer")?;
+        Err(if error.is::<Refused>() { error } else { error.context("the song did not arrive") })
     };
     let (total, first) = piece(0)?;
     if total > LARGEST {

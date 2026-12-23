@@ -4,7 +4,7 @@
 use super::pages::Card;
 use super::*;
 use crate::wanted::Song;
-use crate::discover::{ALBUMS, Catalog, Leaf, Person, Release, cover_address, cover_name, plain_title};
+use crate::discover::{ALBUMS, Catalog, Later, Leaf, Person, Release, cover_address, cover_name, plain_title};
 use egui::{ScrollArea, Sense};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -27,7 +27,16 @@ enum News {
     Leaf(Leaf),
     Person(Person, Leaf),
     Release(Box<Release>, Vec<Song>),
-    Done(Option<String>),
+    Done(Option<anyhow::Error>),
+}
+
+/// How long to leave a server alone that has no time.
+const REST: Duration = Duration::from_secs(60);
+
+struct Problem {
+    text: String,
+    /// When it is worth another try without being told to.
+    again: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -36,7 +45,7 @@ struct Findings {
     /// Who it is about, for an artist.
     person: Person,
     done: bool,
-    problem: Option<String>,
+    problem: Option<Problem>,
 }
 
 /// The cover ID of an album, and the address of its cover.
@@ -126,7 +135,7 @@ impl VelaApp {
                 Ask::Person(id) => catalog.person(id, &mut person),
                 Ask::Named(name) => catalog.person_named(name, &mut person),
             };
-            send(News::Done(result.err().map(|error| format!("{error:#}"))));
+            send(News::Done(result.err()));
         });
     }
 
@@ -185,13 +194,16 @@ impl VelaApp {
                     }
                 }
                 News::Done(problem) => {
-                    if let Some(problem) = &problem {
-                        eprintln!("Vela catalog: {ask:?}: {problem}");
-                        if let Ask::Release(id) = &ask
-                            && self.discover.play.take_if(|wanted| wanted == id).is_some()
-                        {
-                            self.toast(problem.clone());
-                        }
+                    let problem = problem.map(|error| {
+                        let again = error.downcast_ref::<Later>().map(|later| (later.to_string(), Instant::now() + REST));
+                        let (text, again) = again.map_or_else(|| (format!("{error:#}"), None), |(text, at)| (text, Some(at)));
+                        eprintln!("Vela catalog: {ask:?}: {error:#}");
+                        Problem { text, again }
+                    });
+                    if let (Some(problem), Ask::Release(id)) = (&problem, &ask)
+                        && self.discover.play.take_if(|wanted| wanted == id).is_some()
+                    {
+                        self.toast(problem.text.clone());
                     }
                     if let Some(found) = self.discover.found.get_mut(&ask) {
                         found.done = true;
@@ -428,9 +440,20 @@ impl VelaApp {
         if !self.settings.look_up {
             return;
         }
-        let state = self.discover.found.get(ask).map(|found| (found.done, found.problem.clone()));
+        let state = self.discover.found.get(ask).map(|found| (found.done, &found.problem));
         let (text, again) = match state {
-            Some((true, Some(problem))) => (problem, true),
+            Some((true, Some(Problem { text, again: None }))) => (text.clone(), true),
+            Some((true, Some(Problem { text, again: Some(at) }))) => {
+                let left = at.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    // Asked anew with the next picture.
+                    self.discover.found.remove(ask);
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                ui.ctx().request_repaint_after(left.min(Duration::from_secs(1)));
+                (format!("{text}. Vela tries again in {} seconds", left.as_secs() + 1), true)
+            }
             Some((true, None)) if empty => (nothing.to_owned(), false),
             Some((true, None)) => return,
             _ => ("Asking MusicBrainz. This can take a moment the first time".to_owned(), false),
@@ -527,6 +550,22 @@ mod tests {
         assert_eq!((rig.app.queue.tracks(), rig.app.origin.name.as_str()), (&tracks[..], "Record"));
         // Only what was heard or kept is remembered.
         assert!(rig.app.discover_only(tracks[1]));
+    }
+
+    #[test]
+    fn a_busy_catalog_is_asked_again_by_itself() {
+        let mut rig = rig(Settings::default());
+        rig.app.settings.look_up = true;
+        let ask = Ask::Front(dates::day(dates::now()));
+        let problem = |again| Some(Problem { text: "Busy".into(), again: Some(again) });
+        let found = |again| Findings { done: true, problem: problem(again), ..Findings::default() };
+        rig.app.discover.found.insert(ask.clone(), found(Instant::now() + REST));
+        rig.app.open(Page::Discover);
+        rig.frame(vec![]);
+        assert!(rig.app.discover.found[&ask].done);
+        rig.app.discover.found.insert(ask.clone(), found(Instant::now()));
+        rig.frame(vec![]);
+        assert!(!rig.app.discover.found.contains_key(&ask));
     }
 
     /// From the catalog to sound, muted.

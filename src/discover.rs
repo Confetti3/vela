@@ -26,6 +26,18 @@ const TOGETHER: usize = 40;
 /// How ListenBrainz should compare artists. It knows them by this name only.
 const ALGORITHM: &str = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30";
 
+/// The server cannot be had right now, which passes by itself.
+#[derive(Debug)]
+pub struct Later(String);
+
+impl std::fmt::Display for Later {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Later {}
+
 /// When MusicBrainz was last asked, by anyone here.
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 /// Questions somebody is waiting for.
@@ -149,14 +161,15 @@ impl Catalog {
             if address.starts_with(&self.music) {
                 self.queue();
             }
-            let mut answer = crate::fetch::agent().get(address).call().with_context(|| format!("could not reach {host}"))?;
+            let answer = crate::fetch::agent().get(address).call();
+            let mut answer = answer.with_context(|| Later(format!("Could not reach {host}")))?;
             match answer.status().as_u16() {
                 200 => return answer.body_mut().read_json().with_context(|| format!("{host} sent something else")),
-                429 | 503 => std::thread::sleep(self.pause),
+                429 | 500..=599 => std::thread::sleep(self.pause),
                 code => bail!("{host} answered {code}"),
             }
         }
-        bail!("{host} is busy. Try again in a moment")
+        Err(Later(format!("{host} has too many visitors right now")).into())
     }
 
     /// Wait until it is this question's turn.
@@ -326,6 +339,7 @@ impl Catalog {
         if !played.is_empty() {
             match self.fresh(played) {
                 Ok(releases) => tell(Leaf { title: "New from artists you play".into(), releases, ..Leaf::default() }),
+                Err(error) if error.is::<Later>() => return Err(error),
                 Err(error) => trouble = Some(error),
             }
         }
@@ -340,6 +354,7 @@ impl Catalog {
             };
             match look() {
                 Ok(releases) => tell(Leaf { title: format!("Because you play {seed}"), releases, ..Leaf::default() }),
+                Err(error) if error.is::<Later>() => return Err(error),
                 Err(error) => trouble = Some(error),
             }
         }
@@ -488,6 +503,16 @@ mod tests {
         assert_eq!(catalog.cover_of("Ada; Bo", "Bloom (Deluxe Edition)").unwrap(), cover);
         assert_eq!(asked.load(Relaxed), 3);
         assert_eq!(catalog.cover_of("Ada", "Another").unwrap(), None);
+    }
+
+    #[test]
+    fn a_server_that_stays_busy_is_left_for_later() {
+        let folder = tempfile::tempdir().unwrap();
+        let (base, _) = server(|_, _| (503, "", String::new()));
+        let front = |base: &str| catalog(base, folder.path()).front(&["Ada".into()], &["Ada".into()], &HashSet::new(), &mut |_| {});
+        assert!(front(&base).unwrap_err().is::<Later>());
+        let away = front("http://127.0.0.1:9").unwrap_err();
+        assert!(away.is::<Later>(), "{away:#}");
     }
 
     #[test]

@@ -31,6 +31,9 @@ WizardSmallImageFile=assets\icon\vela.png
 Compression=lzma2/ultra64
 SolidCompression=yes
 CloseApplications=yes
+; Programs started from here would inherit it, and yt-dlp stops at any folder
+; link on the path then. There are no higher rights here for it to guard.
+RedirectionGuard=no
 #ifdef Signed
 SignTool=sign
 #endif
@@ -54,9 +57,11 @@ Name: "{autoprograms}\Vela"; Filename: "{app}\vela.exe"
 Name: "{autodesktop}\Vela"; Filename: "{app}\vela.exe"; Tasks: desktop
 
 [Run]
-Filename: "{app}\vela.exe"; Description: "Start Vela"; Flags: nowait postinstall skipifsilent
+; Through Explorer, so Vela takes on nothing from the installer, nor from an
+; older Vela that started it.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\vela.exe"""; Description: "Start Vela"; Flags: nowait postinstall skipifsilent
 ; Vela asks for this when it updates itself.
-Filename: "{app}\vela.exe"; Flags: nowait; Check: Relaunch
+Filename: "{win}\explorer.exe"; Parameters: """{app}\vela.exe"""; Flags: nowait; Check: Relaunch
 
 [Code]
 function Relaunch: Boolean;
