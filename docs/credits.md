@@ -12,7 +12,7 @@
 - The ruled grid, pixel type and stepped colors were inspired by the Mistral brand page. None of its marks, fonts, icons or pictures are used.
 - Song names in scripts the bundled fonts lack use fonts already installed with the system, loaded only when the library needs them.
 - Covers come from `library/_covers/<album id>.jpg` and are only read. An album id must be a single safe file name.
-- Albums, artists and release dates come from [MusicBrainz](https://musicbrainz.org), whose core data is in the public domain (CC0). Similar artists come from [ListenBrainz](https://listenbrainz.org), covers from the [Cover Art Archive](https://coverartarchive.org). The covers belong to their owners. Vela only shows them.
+- Albums, artists and release dates come from [MusicBrainz](https://musicbrainz.org), whose core data is in the public domain (CC0). Similar artists come from [ListenBrainz](https://listenbrainz.org), which also helps out when MusicBrainz is busy, covers from the [Cover Art Archive](https://coverartarchive.org). The covers belong to their owners. Vela only shows them.
 - The MilkDrop preset libraries are not bundled. Vela downloads them from the projectM project on GitHub when you ask for them.
 - The pictures in `site/img/` show an invented music library, made by `tools/demo_library.py`.
 - The Rust libraries Vela is built with, and their licenses, are in [libraries.txt](libraries.txt). Any download of Vela has to come with that file and the two texts in `vendor/`.

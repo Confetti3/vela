@@ -2,12 +2,13 @@
 //! the Cover Art Archive, and artists that go together from ListenBrainz.
 //!
 //! All three are open and need no account. MusicBrainz takes one request a
-//! second, so answers are kept on disk and what is on screen goes first.
+//! second, so answers are kept on disk and what is on screen goes first. When
+//! it is too busy, ListenBrainz stands in where it knows the same.
 
 use crate::catalog::normalize;
-use crate::wanted::{Song, encode};
+use crate::wanted::{Song, encode, same_title};
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,7 +21,11 @@ const MONTH: Duration = Duration::from_secs(30 * DAY);
 const TODAY: Duration = Duration::from_secs(DAY);
 /// MusicBrainz turns many requests away when it is busy, and asks to be tried
 /// again a second later. Often enough that this rarely runs out.
-const TRIES: u32 = 20;
+const PATIENT: u32 = 20;
+/// The same where somebody else can be asked, or it is asked again later.
+const QUICK: u32 = 4;
+/// How long MusicBrainz is then left alone.
+const REST: Duration = Duration::from_secs(50);
 /// Artists asked about in one question.
 const TOGETHER: usize = 40;
 /// How ListenBrainz should compare artists. It knows them by this name only.
@@ -38,8 +43,11 @@ impl std::fmt::Display for Later {
 
 impl std::error::Error for Later {}
 
-/// When MusicBrainz was last asked, by anyone here.
+/// When a question was last asked, by anyone here. Both services want no more
+/// than one a second.
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+/// Servers that had no time, and when.
+static BUSY: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 /// Questions somebody is waiting for.
 static URGENT: AtomicUsize = AtomicUsize::new(0);
 
@@ -100,10 +108,14 @@ pub fn cover_address(id: &str) -> String {
 pub struct Catalog {
     folder: PathBuf,
     music: String,
-    similar: String,
+    labs: String,
+    brainz: String,
     pause: Duration,
     /// Somebody is looking at the page this is for.
     urgent: bool,
+    /// Titles of a few songs by an artist, under their normalized name.
+    /// ListenBrainz finds artists by what they made.
+    pub songs: HashMap<String, Vec<String>>,
 }
 
 /// Counts a question as waited for until it is dropped.
@@ -120,13 +132,15 @@ impl Catalog {
         Self {
             folder,
             music: "https://musicbrainz.org/ws/2/".into(),
-            similar: "https://labs.api.listenbrainz.org/similar-artists/json".into(),
+            labs: "https://labs.api.listenbrainz.org/".into(),
+            brainz: "https://api.listenbrainz.org/1/".into(),
             pause: Duration::from_millis(1100),
             urgent,
+            songs: HashMap::new(),
         }
     }
 
-    fn ask(&self, address: &str, good: Duration) -> Result<Value> {
+    fn ask(&self, address: &str, good: Duration, tries: u32) -> Result<Value> {
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for byte in address.bytes() {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
@@ -139,7 +153,7 @@ impl Catalog {
         {
             return Ok(answer);
         }
-        match self.fetch(address) {
+        match self.fetch(address, tries) {
             Ok(answer) => {
                 if let Err(error) = crate::store::write_atomic(&kept, &serde_json::to_vec(&answer)?) {
                     eprintln!("Vela catalog: {error:#}");
@@ -151,16 +165,19 @@ impl Catalog {
         }
     }
 
-    fn fetch(&self, address: &str) -> Result<Value> {
+    fn fetch(&self, address: &str, tries: u32) -> Result<Value> {
+        let music = address.starts_with(&self.music);
+        let host = address.split('/').nth(2).unwrap_or(address).to_owned();
+        let busy = || Later(format!("{host} has too many visitors right now"));
+        if music && tries == QUICK && self.resting() {
+            return Err(busy().into());
+        }
         let _waiting = self.urgent.then(|| {
             URGENT.fetch_add(1, Relaxed);
             Waiting
         });
-        let host = address.split('/').nth(2).unwrap_or(address).to_owned();
-        for _ in 0..TRIES {
-            if address.starts_with(&self.music) {
-                self.queue();
-            }
+        for _ in 0..tries {
+            self.queue();
             let answer = crate::fetch::agent().get(address).call();
             let mut answer = answer.with_context(|| Later(format!("Could not reach {host}")))?;
             match answer.status().as_u16() {
@@ -169,7 +186,76 @@ impl Catalog {
                 code => bail!("{host} answered {code}"),
             }
         }
-        Err(Later(format!("{host} has too many visitors right now")).into())
+        if music {
+            let mut busy = BUSY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            busy.retain(|(who, _)| *who != self.music);
+            busy.push((self.music.clone(), Instant::now()));
+        }
+        Err(busy().into())
+    }
+
+    fn resting(&self) -> bool {
+        let busy = BUSY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        busy.iter().any(|(who, at)| *who == self.music && at.elapsed() < REST)
+    }
+
+    /// Ask MusicBrainz, and ListenBrainz where it has no time. If that is no
+    /// help either, MusicBrainz is worth another try later.
+    fn backed<T>(&self, first: impl FnOnce() -> Result<T>, second: impl FnOnce() -> Result<T>) -> Result<T> {
+        first().or_else(|busy| {
+            if !busy.is::<Later>() {
+                return Err(busy);
+            }
+            second().map_err(|error| {
+                eprintln!("Vela catalog, in place of MusicBrainz: {error:#}");
+                busy
+            })
+        })
+    }
+
+    /// An artist by the songs of theirs that are here.
+    fn heard(&self, name: &str) -> Result<Person> {
+        for title in self.songs.get(&normalize(name)).into_iter().flatten() {
+            let address =
+                format!("{}acr-lookup/json?artist_credit_name={}&recording_name={}", self.labs, encode(name), encode(plain_title(title)));
+            let answer = self.ask(&address, MONTH, QUICK)?;
+            let found = &answer[0];
+            let alone = found["artist_mbids"].as_array().filter(|ids| ids.len() == 1);
+            if let Some(id) = alone.and_then(|ids| ids[0].as_str())
+                && let Some(credit) = found["artist_credit_name"].as_str().filter(|credit| normalize(credit) == normalize(name))
+            {
+                return Ok(Person { id: id.into(), name: credit.into(), ..Person::default() });
+            }
+        }
+        bail!("ListenBrainz does not know {name}")
+    }
+
+    /// Everything by an artist, from ListenBrainz.
+    fn made_there(&self, id: &str) -> Result<Vec<Release>> {
+        let answer = self.ask(&format!("{}metadata/artist/?artist_mbids={}&inc=release_group", self.brainz, encode(id)), MONTH / 4, QUICK)?;
+        let groups = answer[0]["release_group"].as_array().context("ListenBrainz does not know this artist")?;
+        // It also lists every bootleg. Those have no date or no cover.
+        let real = |group: &&Value| {
+            let plain = group["secondary_types"].as_array().is_none_or(Vec::is_empty);
+            matches!(group["type"].as_str(), Some("Album" | "EP")) && group["date"].is_string() && (plain || group["caa_id"].is_u64())
+        };
+        Ok(groups.iter().filter(real).filter_map(|group| read_release(&group_from(group, &group["mbid"], &group["artists"]))).collect())
+    }
+
+    /// An album from ListenBrainz, in the words of MusicBrainz.
+    fn release_there(&self, id: &str) -> Result<Value> {
+        let address =
+            format!("{}metadata/release_group/?release_group_mbids={}&inc=artist%20release%20recording", self.brainz, encode(id));
+        let answer = self.ask(&address, MONTH, QUICK)?;
+        let found = &answer[id];
+        let track = |track: &Value| json!({ "title": track["name"], "length": track["length"], "artist-credit": credit_from(&track["artists"]) });
+        let disc = |disc: &Value| {
+            let tracks: Vec<Value> = disc["tracks"].as_array().into_iter().flatten().map(track).collect();
+            json!({ "format": disc["format"], "tracks": tracks })
+        };
+        let discs: Vec<Value> = found["recording"]["mediums"].as_array().context("ListenBrainz has no songs for this album")?.iter().map(disc).collect();
+        let group = group_from(&found["release_group"], &json!(id), &found["artist"]["artists"]);
+        Ok(json!({ "releases": [{ "media": discs, "release-group": group }] }))
     }
 
     /// Wait until it is this question's turn.
@@ -187,9 +273,9 @@ impl Catalog {
         }
     }
 
-    fn groups(&self, query: &str, most: usize, good: Duration) -> Result<Vec<Release>> {
+    fn groups(&self, query: &str, most: usize, good: Duration, tries: u32) -> Result<Vec<Release>> {
         let address = format!("{}release-group?query={}&limit={most}&fmt=json", self.music, encode(query));
-        Ok(releases(&self.ask(&address, good)?))
+        Ok(releases(&self.ask(&address, good, tries)?))
     }
 
     /// Albums and artists for words somebody typed.
@@ -199,13 +285,13 @@ impl Catalog {
             return Ok(Leaf::default());
         }
         let each: Vec<String> = words.iter().map(|word| format!("(releasegroup:{word} OR artist:{word})")).collect();
-        let mut albums = self.groups(&format!("{} AND primarytype:(album OR ep)", each.join(" AND ")), 100, MONTH)?;
+        let mut albums = self.groups(&format!("{} AND primarytype:(album OR ep)", each.join(" AND ")), 100, MONTH, PATIENT)?;
         // The best-known first; the sort keeps their order otherwise.
         albums.sort_by_key(|album| (album.other, std::cmp::Reverse(album.editions)));
         once_each(&mut albums);
         albums.truncate(60);
         let address = format!("{}artist?query={}&limit=8&fmt=json", self.music, encode(&format!("artist:({})", words.join(" AND "))));
-        let mut people = people(&self.ask(&address, MONTH)?);
+        let mut people = people(&self.ask(&address, MONTH, PATIENT)?);
         for person in &mut people {
             if let Some(album) = albums.iter().find(|album| album.artist_id == person.id) {
                 person.cover = album.cover();
@@ -219,8 +305,8 @@ impl Catalog {
     /// The artist of exactly this name.
     fn named(&self, name: &str) -> Result<Option<Person>> {
         let address = format!("{}artist?query={}&limit=5&fmt=json", self.music, encode(&format!("artist:{}", phrase(name))));
-        let found = people(&self.ask(&address, MONTH)?);
-        Ok(found.into_iter().find(|person| normalize(&person.name) == normalize(name)))
+        let same = |person: &Person| normalize(&person.name) == normalize(name);
+        self.backed(|| Ok(people(&self.ask(&address, MONTH, QUICK)?).into_iter().find(same)), || self.heard(name).map(Some))
     }
 
     pub fn person_named(&self, name: &str, tell: &mut dyn FnMut(&Person, Leaf)) -> Result<()> {
@@ -228,8 +314,7 @@ impl Catalog {
         self.person(&person.id, tell)
     }
 
-    /// Everything an artist made, and who is like them, told as it comes in.
-    pub fn person(&self, id: &str, tell: &mut dyn FnMut(&Person, Leaf)) -> Result<()> {
+    fn made(&self, id: &str) -> Result<Vec<Release>> {
         let mut made = Vec::new();
         for page in 0..3 {
             let address = format!(
@@ -238,12 +323,18 @@ impl Catalog {
                 encode(id),
                 page * 100
             );
-            let answer = self.ask(&address, MONTH / 4)?;
+            let answer = self.ask(&address, MONTH / 4, QUICK)?;
             made.extend(releases(&answer));
             if answer["release-group-count"].as_u64().unwrap_or(0) <= (page + 1) * 100 {
                 break;
             }
         }
+        Ok(made)
+    }
+
+    /// Everything an artist made, and who is like them, told as it comes in.
+    pub fn person(&self, id: &str, tell: &mut dyn FnMut(&Person, Leaf)) -> Result<()> {
+        let mut made = self.backed(|| self.made(id), || self.made_there(id))?;
         made.sort_by(|a, b| b.date.cmp(&a.date));
         let name = made.iter().find(|release| release.artist_id == id).map(|release| first(&release.artists).to_owned());
         let cover = made.iter().find(|release| !release.short && !release.other).map(Release::cover).unwrap_or_default();
@@ -274,7 +365,7 @@ impl Catalog {
 
     /// Artists the same people listen to, the closest first.
     fn alike(&self, id: &str) -> Result<Vec<Person>> {
-        let answer = self.ask(&format!("{}?artist_mbids={}&algorithm={ALGORITHM}", self.similar, encode(id)), MONTH)?;
+        let answer = self.ask(&format!("{}similar-artists/json?artist_mbids={}&algorithm={ALGORITHM}", self.labs, encode(id)), MONTH, QUICK)?;
         let read = |value: &Value| {
             Some(Person { id: value["artist_mbid"].as_str()?.into(), name: value["name"].as_str()?.into(), ..Person::default() })
         };
@@ -289,7 +380,7 @@ impl Catalog {
         }
         let query = format!("arid:({}) AND primarytype:album AND NOT secondarytype:*", ids.join(" OR "));
         let mut out: HashMap<String, Release> = HashMap::new();
-        for album in self.groups(&query, 100, MONTH)? {
+        for album in self.groups(&query, 100, MONTH, QUICK)? {
             let best = out.entry(album.artist_id.clone()).or_insert_with(|| album.clone());
             if album.editions > best.editions {
                 *best = album;
@@ -304,10 +395,12 @@ impl Catalog {
             let what = "inc=recordings+artist-credits+release-groups";
             format!("{}release?release-group={}&{what}{status}&limit=12&fmt=json", self.music, encode(id))
         };
-        let mut answer = self.ask(&address("&status=official"), MONTH)?;
-        if answer["releases"].as_array().is_none_or(Vec::is_empty) {
-            answer = self.ask(&address(""), MONTH)?;
-        }
+        let official = || {
+            let answer = self.ask(&address("&status=official"), MONTH, QUICK)?;
+            let none = answer["releases"].as_array().is_none_or(Vec::is_empty);
+            if none { self.ask(&address(""), MONTH, QUICK) } else { Ok(answer) }
+        };
+        let answer = self.backed(official, || self.release_there(id))?;
         let editions: Vec<(&Value, Vec<Song>)> =
             answer["releases"].as_array().into_iter().flatten().map(|release| (release, songs(release))).collect();
         let alike = |count: usize| editions.iter().filter(|(_, songs)| songs.len() == count).count();
@@ -335,27 +428,37 @@ impl Catalog {
     /// played first, `seeds` those to start from, and `known` all there are here.
     /// Findings are told as they come in.
     pub fn front(&self, played: &[String], seeds: &[String], known: &HashSet<String>, tell: &mut dyn FnMut(Leaf)) -> Result<()> {
-        let mut trouble = None;
+        let mut trouble: Option<anyhow::Error> = None;
+        // What passes by itself counts most, as it is worth asking again.
+        let mut note = |error: anyhow::Error| {
+            if trouble.is_none() || error.is::<Later>() {
+                trouble = Some(error);
+            }
+        };
         if !played.is_empty() {
             match self.fresh(played) {
                 Ok(releases) => tell(Leaf { title: "New from artists you play".into(), releases, ..Leaf::default() }),
-                Err(error) if error.is::<Later>() => return Err(error),
-                Err(error) => trouble = Some(error),
+                Err(error) => note(error),
             }
         }
         let mut shown = HashSet::new();
         for seed in seeds {
-            let mut look = || -> Result<Vec<Release>> {
-                let Some(person) = self.named(seed)? else { return Ok(Vec::new()) };
+            let mut leaf = Leaf { title: format!("Because you play {seed}"), ..Leaf::default() };
+            let mut look = || -> Result<()> {
+                let Some(person) = self.named(seed)? else { return Ok(()) };
                 let mut alike = self.alike(&person.id)?;
                 alike.retain(|other| !known.contains(&normalize(&other.name)) && shown.insert(other.id.clone()));
-                let best = self.best_known(&alike)?;
-                Ok(alike.iter().filter_map(|other| best.get(&other.id).cloned()).collect())
+                match self.best_known(&alike) {
+                    Ok(best) => leaf.releases = alike.iter().filter_map(|other| best.get(&other.id).cloned()).collect(),
+                    // Who they are is known without MusicBrainz.
+                    Err(error) if error.is::<Later>() => leaf.people = alike.into_iter().take(16).collect(),
+                    Err(error) => return Err(error),
+                }
+                Ok(())
             };
             match look() {
-                Ok(releases) => tell(Leaf { title: format!("Because you play {seed}"), releases, ..Leaf::default() }),
-                Err(error) if error.is::<Later>() => return Err(error),
-                Err(error) => trouble = Some(error),
+                Ok(()) => tell(leaf),
+                Err(error) => note(error),
             }
         }
         trouble.map_or(Ok(()), Err)
@@ -371,7 +474,7 @@ impl Catalog {
             day(0)
         );
         let theirs: HashSet<String> = played.iter().map(|name| normalize(name)).collect();
-        let mut out = self.groups(&query, 100, TODAY)?;
+        let mut out = self.groups(&query, 100, TODAY, QUICK)?;
         out.retain(|release| crate::shelf::credited(&release.artists).any(|name| theirs.contains(&normalize(name))));
         out.sort_by(|a, b| b.date.cmp(&a.date));
         once_each(&mut out);
@@ -379,15 +482,44 @@ impl Catalog {
         Ok(out)
     }
 
-    /// Where the cover of an album somebody has can be found.
-    pub fn cover_of(&self, artist: &str, album: &str) -> Result<Option<String>> {
+    /// An album somebody has, by its names.
+    fn group_of(&self, artist: &str, album: &str) -> Result<Option<Release>> {
         let bare = plain_title(album);
         let query = format!("releasegroup:{} AND artist:{}", phrase(bare), phrase(first(artist)));
-        let mut found = self.groups(&query, 10, MONTH)?;
         let same = |release: &Release| normalize(plain_title(&release.title)) == normalize(bare);
-        found.retain(same);
-        found.sort_by_key(|release| (release.other, std::cmp::Reverse(release.editions)));
-        Ok(found.first().map(|release| cover_address(&release.id)))
+        let best = |mut found: Vec<Release>| {
+            found.retain(same);
+            found.sort_by_key(|release| (release.other, std::cmp::Reverse(release.editions), release.short));
+            found.into_iter().next()
+        };
+        self.backed(
+            || Ok(best(self.groups(&query, 10, MONTH, QUICK)?)),
+            || best(self.made_there(&self.heard(first(artist))?.id)?).map(Some).context("ListenBrainz does not know this album"),
+        )
+    }
+
+    /// Where the cover of an album somebody has can be found.
+    pub fn cover_of(&self, artist: &str, album: &str) -> Result<Option<String>> {
+        Ok(self.group_of(artist, album)?.map(|release| cover_address(&release.id)))
+    }
+
+    /// The album a song is from, when only the song is known.
+    pub fn home_of(&self, artist: &str, title: &str) -> Result<Option<Release>> {
+        let artist = first(artist);
+        let address = format!("{}acr-lookup/json?artist_credit_name={}&recording_name={}", self.labs, encode(artist), encode(plain_title(title)));
+        let answer = self.ask(&address, MONTH, QUICK)?;
+        let found = &answer[0];
+        let same = found["artist_credit_name"].as_str().is_some_and(|credit| normalize(credit).contains(&normalize(artist)))
+            && found["recording_name"].as_str().is_some_and(|name| same_title(plain_title(name), plain_title(title)));
+        match found["release_name"].as_str().filter(|_| same) {
+            Some(album) => self.group_of(artist, album),
+            None => Ok(None),
+        }
+    }
+
+    /// All of an album somebody has songs of. None if it is not known.
+    pub fn whole(&self, artist: &str, album: &str) -> Result<Option<(Release, Vec<Song>)>> {
+        self.group_of(artist, album)?.map(|group| self.release(&group.id)).transpose()
     }
 }
 
@@ -457,6 +589,27 @@ fn people(answer: &Value) -> Vec<Person> {
     answer["artists"].as_array().into_iter().flatten().filter_map(read).collect()
 }
 
+/// Credits of ListenBrainz in the words of MusicBrainz.
+fn credit_from(artists: &Value) -> Value {
+    let credit = |artist: &Value| {
+        let name = artist["artist_credit_name"].as_str().or(artist["name"].as_str());
+        json!({ "name": name, "artist": { "id": artist["artist_mbid"] } })
+    };
+    artists.as_array().into_iter().flatten().map(credit).collect()
+}
+
+/// An album of ListenBrainz in the words of MusicBrainz.
+fn group_from(group: &Value, id: &Value, artists: &Value) -> Value {
+    json!({
+        "id": id,
+        "title": group["name"],
+        "first-release-date": group["date"],
+        "primary-type": group["type"],
+        "secondary-types": group["secondary_types"],
+        "artist-credit": credit_from(artists),
+    })
+}
+
 /// The songs on every disc that is not a film.
 fn songs(release: &Value) -> Vec<Song> {
     let discs = release["media"].as_array().into_iter().flatten();
@@ -478,7 +631,14 @@ mod tests {
     use crate::oauth::tests::server;
 
     fn catalog(base: &str, folder: &Path) -> Catalog {
-        Catalog { music: format!("{base}/"), similar: format!("{base}/alike"), pause: Duration::from_millis(5), ..Catalog::new(folder.into(), true) }
+        Catalog {
+            music: format!("{base}/ws/"),
+            labs: format!("{base}/labs/"),
+            brainz: format!("{base}/lb/"),
+            pause: Duration::from_millis(5),
+            songs: HashMap::from([("ada".to_owned(), vec!["One (feat. Bo)".to_owned()])]),
+            ..Catalog::new(folder.into(), true)
+        }
     }
 
     fn group(id: &str, title: &str, artist: &str, date: &str, count: u32) -> String {
@@ -516,13 +676,64 @@ mod tests {
     }
 
     #[test]
+    fn listenbrainz_stands_in_while_musicbrainz_is_busy() {
+        let folder = tempfile::tempdir().unwrap();
+        let (base, seen) = server(|what, _| {
+            let ada = r#"[{"artist_credit_name":"Ada","artist_mbid":"id-Ada"}]"#;
+            let body = if what.contains("/ws/") {
+                return (503, "", String::new());
+            } else if what.contains("acr-lookup") {
+                r#"[{"artist_credit_name":"Ada","artist_mbids":["id-Ada"],"recording_name":"One","release_name":"Bloom"}]"#.to_owned()
+            } else if what.contains("similar-artists") {
+                r#"[{"artist_mbid":"id-Bo","name":"Bo"}]"#.to_owned()
+            } else if what.contains("metadata/artist") {
+                format!(
+                    r#"[{{"name":"Ada","release_group":[
+                    {{"mbid":"s","name":"Bloom","type":"Single","date":"2012","artists":{ada}}},
+                    {{"mbid":"b","name":"Bloom","type":"Album","date":"2012-05-14","caa_id":1,"artists":{ada}}},
+                    {{"mbid":"l","name":"Tape","type":"Album","date":"2013","secondary_types":["Live"],"artists":{ada}}}]}}]"#
+                )
+            } else {
+                let track = |title: &str| format!(r#"{{"name":"{title}","length":60400,"artists":{ada}}}"#);
+                format!(
+                    r#"{{"b":{{"artist":{{"artists":[{{"name":"Ada","artist_mbid":"id-Ada"}}]}},
+                    "release_group":{{"name":"Bloom","type":"Album","date":"2012-05-14"}},
+                    "recording":{{"mediums":[{{"format":"CD","tracks":[{},{}]}}]}}}}}}"#,
+                    track("One"),
+                    track("Two")
+                )
+            };
+            (200, "", body)
+        });
+        let catalog = catalog(&base, folder.path());
+        let (about, songs) = catalog.whole("Ada", "Bloom (Deluxe Edition)").unwrap().unwrap();
+        assert_eq!((about.id.as_str(), about.artist_id.as_str(), about.year(), about.short), ("b", "id-Ada", "2012", false));
+        assert_eq!(songs.iter().map(|song| (song.title.as_str(), song.seconds)).collect::<Vec<_>>(), [("One", 61), ("Two", 61)]);
+        assert_eq!((songs[0].artists.as_str(), songs[0].album_id.as_str()), ("Ada", "mb-b"));
+        // It also knows which album a song is from, but not of another song.
+        assert_eq!(catalog.home_of("Ada", "One (Official Video)").unwrap().map(|album| album.id), Some("b".to_owned()));
+        assert_eq!(catalog.home_of("Ada", "Other").unwrap(), None);
+        let mut leaves = Vec::new();
+        catalog.person_named("Ada", &mut |person, leaf| leaves.push((person.id.clone(), leaf))).unwrap();
+        assert_eq!((leaves[0].0.as_str(), leaves[0].1.releases.len(), leaves.len()), ("id-Ada", 1, 2));
+        // The front has artists to show, and is still worth asking again.
+        let mut front = Vec::new();
+        let busy = catalog.front(&["Ada".into()], &["Ada".into()], &HashSet::new(), &mut |leaf| front.push(leaf)).unwrap_err();
+        assert!(busy.is::<Later>());
+        assert_eq!((front.len(), front[0].people[0].name.as_str()), (1, "Bo"));
+        // Once it was too busy, MusicBrainz was left alone.
+        assert_eq!(seen.lock().unwrap().iter().filter(|what| what.contains("/ws/")).count(), QUICK as usize);
+        assert!(catalog.whole("Nobody", "Bloom").unwrap_err().is::<Later>());
+    }
+
+    #[test]
     fn the_front_leaves_out_who_is_known_and_takes_each_ones_best() {
         let folder = tempfile::tempdir().unwrap();
         let today = crate::dates::iso(crate::dates::now())[..10].to_owned();
         let (base, _) = server(move |what, _| {
             let body = if what.contains("/artist?") {
                 r#"{"artists":[{"id":"id-Ada","name":"Ada"}]}"#.to_owned()
-            } else if what.contains("/alike") {
+            } else if what.contains("/similar-artists") {
                 r#"[{"artist_mbid":"id-Bo","name":"Bo"},{"artist_mbid":"id-Cy","name":"Cy"}]"#.to_owned()
             } else if what.contains("firstreleasedate") {
                 format!(r#"{{"release-groups":[{},{}]}}"#, group("n", "New", "Ada", &today, 1), group("x", "Else", "Ada Band", &today, 1))
@@ -567,6 +778,36 @@ mod tests {
         assert_eq!(words("AC/DC: NOT (live)*"), ["ac", "dc", "not", "live"]);
         assert_eq!(phrase("The \"Best\" \\"), "\"The  Best\"");
         assert_eq!([plain_title("Bloom (Deluxe)"), plain_title("(What's the Story)"), plain_title("X [EP] (a)")], ["Bloom", "(What's the Story)", "X"]);
+    }
+
+    /// Without MusicBrainz: `cargo test --lib backup_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn backup_live() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog { music: "http://127.0.0.1:9/".into(), ..Catalog::new(folder.path().into(), true) };
+        catalog.songs = HashMap::from([("beach house".to_owned(), vec!["Myth".to_owned()]), ("radiohead".to_owned(), vec!["Airbag".to_owned()])]);
+        let start = Instant::now();
+        for (artist, album) in [("Beach House", "Bloom"), ("Radiohead", "OK Computer (Remastered)")] {
+            // Now and then it wants to see a browser instead. Vela then waits.
+            let (about, songs) = (0..3)
+                .find_map(|_| catalog.whole(artist, album).inspect_err(|_| std::thread::sleep(Duration::from_secs(20))).ok())
+                .unwrap()
+                .unwrap();
+            println!("[{:.1} s] {about:?}", start.elapsed().as_secs_f32());
+            songs.iter().for_each(|song| println!("  {} {} {}", song.artists, song.title, song.seconds));
+            assert!(songs.len() > 8);
+        }
+        println!("[{:.1} s] {:?}", start.elapsed().as_secs_f32(), catalog.cover_of("Radiohead", "Kid A").unwrap());
+        let mut tell = |person: &Person, leaf: Leaf| {
+            let albums: Vec<String> = leaf.releases.iter().map(|release| format!("{} {}", release.title, release.year())).collect();
+            println!("[{:.1} s] {} / {} ({}): {}", start.elapsed().as_secs_f32(), person.name, leaf.title, leaf.releases.len(), albums.join(" | "));
+        };
+        catalog.person_named("Radiohead", &mut tell).unwrap();
+        let mut found = 0;
+        let seeds = ["Radiohead".to_owned()];
+        let front = catalog.front(&seeds, &seeds, &HashSet::new(), &mut |leaf| found += leaf.people.len());
+        assert!(front.unwrap_err().is::<Later>() && found > 5);
     }
 
     /// The real thing: `cargo test --lib discover_live -- --ignored --nocapture`.

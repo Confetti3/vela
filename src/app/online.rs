@@ -5,7 +5,7 @@ use super::*;
 use crate::import::List;
 use crate::settings::Through;
 use crate::tube::{self, Tube};
-use crate::wanted::Song;
+use crate::wanted::{Song, same_title};
 use crate::youtube::{self, Kind, Results, Shown, Target};
 use egui::Sense;
 use std::sync::mpsc::Receiver;
@@ -263,6 +263,7 @@ impl VelaApp {
             }
         }
         let found = self.fill(&crate::files::Haul { files: links.len(), links, ..Default::default() });
+        self.discover.housed = false;
         let mut text = format!("Downloaded {}", widgets::count(found, "song"));
         if !failed.is_empty() {
             text.push_str(&format!(". These did not come: {}", failed.join(", ")));
@@ -482,11 +483,19 @@ impl VelaApp {
     /// Tracks for songs seen online: the listener's own files where there
     /// are any, known songs, and new ones for the rest.
     pub(super) fn place_songs(&mut self, songs: Vec<Song>) -> Vec<usize> {
+        self.place_beside(songs, &[])
+    }
+
+    /// The same for an album some songs of are here. Those need only the
+    /// title, as their files may be another edition.
+    pub(super) fn place_beside(&mut self, songs: Vec<Song>, own: &[usize]) -> Vec<usize> {
         let files = Matcher::new(&self.library.tracks);
         let known = Matcher::among(&self.wanted.songs);
         let mut out = Vec::new();
         for song in songs {
-            let track = match (self.ids.get(&song.key()), files.find(&song), known.find(&song)) {
+            let same = |track: &&usize| !out.contains(*track) && same_title(&self.library.tracks[**track].title, &song.title);
+            let mine = own.iter().find(same).or_else(|| self.ids.get(&song.key()));
+            let track = match (mine, files.find(&song), known.find(&song)) {
                 (Some(track), ..) => *track,
                 (_, Found::Owned(track), _) => track,
                 (.., Found::Owned(at)) if self.ids.contains_key(&self.wanted.songs[at].key()) => {

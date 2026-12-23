@@ -69,7 +69,7 @@ Downloaded songs go to `Music\Vela`, or a folder you choose.
 
 Playing your own files never goes online. Vela does for these:
 
-- Covers and Discover: names of artists and albums, and what you type under All music, go to [MusicBrainz](https://musicbrainz.org). Covers come from the Cover Art Archive, similar artists from [ListenBrainz](https://listenbrainz.org). This is on unless you turn it off in Settings.
+- Covers and Discover: names of artists and albums, and what you type under All music, go to [MusicBrainz](https://musicbrainz.org). Covers come from the Cover Art Archive, similar artists from [ListenBrainz](https://listenbrainz.org). ListenBrainz also gets artists and song titles, to find the album of a downloaded song and to help out when MusicBrainz is busy. This is on unless you turn it off in Settings.
 - Lyrics, if you turn them on: the song's title, artist, album and length go to LRCLIB.
 - YouTube: signing in, reading your playlists, their covers, and playing or downloading songs you have no file for.
 - MilkDrop: downloading a preset library from GitHub.

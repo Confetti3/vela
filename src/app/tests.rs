@@ -10,7 +10,7 @@ pub(super) struct Rig {
     pub(super) app: VelaApp,
     pub(super) ctx: egui::Context,
     size: Vec2,
-    _folder: tempfile::TempDir,
+    pub(super) _folder: tempfile::TempDir,
 }
 
 /// Six songs by three artists, one shared credit, and one imported playlist.

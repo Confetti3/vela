@@ -57,7 +57,10 @@ impl VelaApp {
     }
 
     fn hero(&self, page: &Page) -> Hero {
-        let tracks = self.tracks_of(page);
+        let tracks = match page {
+            Page::Album(key) => self.album_rows(key),
+            _ => self.tracks_of(page),
+        };
         let seconds: u64 = tracks
             .iter()
             .map(|track| self.library.tracks[*track].duration_seconds)
@@ -161,6 +164,9 @@ impl VelaApp {
                     return;
                 }
                 self.draw_table(ui, &base, palette);
+                if let Page::Album(key) = page {
+                    self.draw_album_rest(ui, key, palette);
+                }
                 if let Page::Artist(name) = page
                     && let Some(index) = self.shelf.artist(name)
                 {
@@ -168,8 +174,8 @@ impl VelaApp {
                     albums.sort_by_key(|a| std::cmp::Reverse(self.shelf.albums[*a].tracks.len()));
                     let cards = albums.iter().map(|album| self.album_card(*album)).collect();
                     self.draw_shelf(ui, "Albums", None, cards, palette);
-                    self.draw_similar_artists(ui, index, palette);
                     self.draw_artist_rest(ui, name, palette);
+                    self.draw_similar_artists(ui, index, palette);
                     ui.add_space(30.0);
                 }
             });

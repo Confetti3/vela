@@ -77,6 +77,10 @@ fn words(text: &str) -> String {
     if out.is_empty() { normalize(text.trim()) } else { out }
 }
 
+pub fn same_title(one: &str, other: &str) -> bool {
+    title_key(one) == title_key(other)
+}
+
 /// Guest credits and remaster notes differ between shops. Anything else in
 /// a title, such as "Live", names another recording and stays.
 fn title_key(title: &str) -> String {

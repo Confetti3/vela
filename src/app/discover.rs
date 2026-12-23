@@ -21,12 +21,18 @@ pub(super) enum Ask {
     Person(String),
     /// An artist of the library, by name.
     Named(String),
+    /// An album of the library, by its key.
+    Album(String),
+    /// Which albums the downloaded songs are from that do not say.
+    Homes,
 }
 
 enum News {
     Leaf(Leaf),
     Person(Person, Leaf),
     Release(Box<Release>, Vec<Song>),
+    /// The album of the song with this key.
+    Home(String, Release),
     Done(Option<anyhow::Error>),
 }
 
@@ -46,12 +52,17 @@ struct Findings {
     person: Person,
     done: bool,
     problem: Option<Problem>,
+    /// To be asked anew. What is known stays until there is something new.
+    again: bool,
+    old: bool,
 }
 
 /// The cover ID of an album, and the address of its cover.
 type Place = (String, String);
-/// An album whose cover is looked for: its cover ID, artist and title.
-type Wish = (String, String, String);
+/// Titles of a few songs by an artist, under their normalized name.
+type Titles = HashMap<String, Vec<String>>;
+/// An album whose cover is looked for: its cover ID, artist, title and songs.
+type Wish = (String, String, String, Titles);
 
 pub(super) struct Discover {
     sender: Sender<(Ask, News)>,
@@ -61,6 +72,10 @@ pub(super) struct Discover {
     releases: HashMap<String, Release>,
     songs: HashMap<String, Vec<usize>>,
     people: HashMap<String, String>,
+    /// Which albums those of the library are, by key.
+    wholes: HashMap<String, String>,
+    /// Every downloaded song was asked about that has no album.
+    pub(super) housed: bool,
     /// Play this album as soon as its songs are known.
     pub(super) play: Option<String>,
     typed: Option<(String, Instant)>,
@@ -81,6 +96,8 @@ impl Default for Discover {
             releases: HashMap::new(),
             songs: HashMap::new(),
             people: HashMap::new(),
+            wholes: HashMap::new(),
+            housed: false,
             play: None,
             typed: None,
             wished: HashSet::new(),
@@ -102,6 +119,10 @@ impl Discover {
     pub(super) fn songs(&self, id: &str) -> Option<&Vec<usize>> {
         self.songs.get(id)
     }
+    /// All songs of an album of the library, once they are known.
+    pub(super) fn whole(&self, key: &str) -> Option<&Vec<usize>> {
+        self.songs.get(self.wholes.get(key)?)
+    }
     pub(super) fn person(&self, id: &str) -> &str {
         self.people.get(id).map_or("", String::as_str)
     }
@@ -112,17 +133,31 @@ impl VelaApp {
 
     /// Ask the catalog, unless that was done already.
     pub(super) fn look_up(&mut self, ask: Ask, ctx: &egui::Context) {
-        if !self.settings.look_up || self.discover.found.contains_key(&ask) {
+        if !self.settings.look_up || self.discover.found.get(&ask).is_some_and(|found| !found.again) {
             return;
         }
-        self.discover.found.insert(ask.clone(), Findings::default());
+        let before = self.discover.found.remove(&ask).unwrap_or_default();
+        self.discover.found.insert(ask.clone(), Findings { leaves: before.leaves, person: before.person, old: true, ..Findings::default() });
         let (played, seeds, known) = match ask {
             Ask::Front(day) => self.taste(day),
             _ => Default::default(),
         };
+        let album = match &ask {
+            Ask::Album(key) => self.shelf.find(key).map(|album| (self.lead_of(album), album.name.clone(), album.cover.clone())),
+            _ => None,
+        }
+        .unwrap_or_default();
+        let titles = match &ask {
+            Ask::Front(_) => self.titles_by(&seeds),
+            Ask::Named(name) => self.titles_by(std::slice::from_ref(name)),
+            Ask::Album(_) => self.titles_by(std::slice::from_ref(&album.0)),
+            _ => Titles::new(),
+        };
+        let homeless = if ask == Ask::Homes { self.homeless() } else { Vec::new() };
         let (sender, ctx, folder) = (self.discover.sender.clone(), ctx.clone(), self.paths.catalog());
         std::thread::spawn(move || {
-            let catalog = Catalog::new(folder, true);
+            let mut catalog = Catalog::new(folder, ask != Ask::Homes);
+            catalog.songs = titles;
             let send = |news| {
                 let _ = sender.send((ask.clone(), news));
                 ctx.request_repaint();
@@ -133,10 +168,85 @@ impl VelaApp {
                 Ask::Search(text) => catalog.search(text).map(|leaf| send(News::Leaf(leaf))),
                 Ask::Release(id) => catalog.release(id).map(|(about, songs)| send(News::Release(Box::new(about), songs))),
                 Ask::Person(id) => catalog.person(id, &mut person),
+                Ask::Homes => {
+                    let mut result = Ok(());
+                    for (key, artist, title) in homeless {
+                        match catalog.home_of(&artist, &title) {
+                            Ok(album) => album.into_iter().for_each(|album| send(News::Home(key.clone(), album))),
+                            Err(error) => result = Err(error),
+                        }
+                    }
+                    result
+                }
+                Ask::Album(_) => {
+                    let (artist, name, cover) = &album;
+                    // Songs from the catalog say themselves which album it is.
+                    let whole = match cover.strip_prefix("mb-") {
+                        Some(id) => catalog.release(id).map(Some),
+                        None if artist.is_empty() || name.is_empty() => Ok(None),
+                        None => catalog.whole(artist, name),
+                    };
+                    whole.map(|whole| whole.into_iter().for_each(|(about, songs)| send(News::Release(Box::new(about), songs))))
+                }
                 Ask::Named(name) => catalog.person_named(name, &mut person),
             };
             send(News::Done(result.err()));
         });
+    }
+
+    /// Downloaded songs that do not say which album they are from, as those
+    /// found on YouTube: their key, artist and title.
+    fn homeless(&self) -> Vec<(String, String, String)> {
+        let songs = self.wanted.songs.iter().map(|song| (song.key(), song));
+        let lost = songs.filter(|(key, song)| song.album.is_empty() && !song.artists.is_empty() && self.wanted.found.contains_key(key));
+        lost.map(|(key, song)| (key, song.artists.clone(), song.title.clone())).collect()
+    }
+
+    /// Put songs on the albums they turned out to be from.
+    fn house(&mut self, homes: Vec<(String, Release)>) {
+        let mut moved: HashMap<String, String> = HashMap::new();
+        for (key, album) in homes {
+            let Some(track) = self.ids.get(&key).copied() else { continue };
+            let cover = album.cover();
+            self.artwork.offer(&cover, &cover_address(&album.id));
+            for song in self.wanted.songs.iter_mut().filter(|song| song.key() == key) {
+                (song.album, song.album_id, song.cover) = (album.title.clone(), cover.clone(), cover_address(&album.id));
+            }
+            let track = &mut self.library.tracks[track];
+            track.album = album.title;
+            moved.insert(std::mem::replace(&mut track.album_id, cover.clone()), cover);
+        }
+        if moved.is_empty() {
+            return;
+        }
+        self.save_wanted();
+        self.reindex();
+        // Whoever looks at such an album goes along with it.
+        for page in self.back.iter_mut().chain(&mut self.forward).chain([&mut self.page]) {
+            if let Page::Album(key) = page
+                && let Some(cover) = moved.get(key)
+            {
+                key.clone_from(cover);
+            }
+        }
+    }
+
+    /// Whose album it is: the first name that is on every song.
+    fn lead_of(&self, album: &shelf::Album) -> String {
+        let Some(track) = album.tracks.iter().chain(&album.rest).next() else { return album.artist.clone() };
+        let mut names = shelf::credited(&self.library.tracks[*track].artists);
+        names.find(|name| album.artist.contains(name)).unwrap_or(&album.artist).to_owned()
+    }
+
+    /// Titles of a few songs these artists made alone.
+    fn titles_by(&self, names: &[String]) -> Titles {
+        let mut titles: Titles = names.iter().map(|name| (normalize(name), Vec::new())).collect();
+        for track in &self.library.tracks {
+            if let Some(titles) = titles.get_mut(&normalize(&track.artists)).filter(|titles| titles.len() < 3) {
+                titles.push(track.title.clone());
+            }
+        }
+        titles
     }
 
     /// The listener's artists, those to start from today, and all names here.
@@ -169,12 +279,18 @@ impl VelaApp {
     }
 
     pub(super) fn update_discover(&mut self, ctx: &egui::Context) {
+        if self.settings.look_up && !std::mem::replace(&mut self.discover.housed, true) && !self.homeless().is_empty() {
+            self.discover.found.remove(&Ask::Homes);
+            self.look_up(Ask::Homes, ctx);
+        }
+        let mut homes = Vec::new();
         while let Ok((cover, address)) = self.discover.covers.1.try_recv() {
             self.artwork.offer(&cover, &address);
         }
         while let Ok((ask, news)) = self.discover.news.try_recv() {
             match news {
                 News::Leaf(leaf) => self.take_leaf(&ask, leaf),
+                News::Home(key, album) => homes.push((key, album)),
                 News::Person(person, leaf) => {
                     self.discover.people.insert(person.id.clone(), person.name.clone());
                     if let Some(found) = self.discover.found.get_mut(&ask) {
@@ -185,7 +301,18 @@ impl VelaApp {
                 News::Release(about, songs) => {
                     let id = about.id.clone();
                     self.take_releases(std::slice::from_ref(&*about));
-                    let tracks = self.place_songs(songs);
+                    let own = match &ask {
+                        Ask::Album(key) => self.shelf.find(key).map(|album| [&album.tracks[..], &album.rest].concat()),
+                        _ => None,
+                    }
+                    .unwrap_or_default();
+                    let tracks = self.place_beside(songs, &own);
+                    // An album with none of these songs is another one.
+                    if let Ask::Album(key) = &ask
+                        && own.iter().any(|track| tracks.contains(track))
+                    {
+                        self.discover.wholes.insert(key.clone(), id.clone());
+                    }
                     self.discover.songs.insert(id.clone(), tracks.clone());
                     self.list.rows_key = 0;
                     if self.discover.play.take_if(|wanted| *wanted == id).is_some() {
@@ -213,6 +340,9 @@ impl VelaApp {
             }
             ctx.request_repaint();
         }
+        if !homes.is_empty() {
+            self.house(homes);
+        }
     }
 
     fn take_leaf(&mut self, ask: &Ask, leaf: Leaf) {
@@ -224,6 +354,9 @@ impl VelaApp {
             }
         }
         if let Some(found) = self.discover.found.get_mut(ask) {
+            if std::mem::take(&mut found.old) {
+                found.leaves.clear();
+            }
             found.leaves.push(leaf);
         }
     }
@@ -246,8 +379,10 @@ impl VelaApp {
         let Some(track) = self.library.tracks.iter().find(|track| track.album_id == cover) else { return };
         let album = self.shelf.album(cover).map(|album| &self.shelf.albums[album]);
         // One guest on the first song does not make it the guest's album.
-        let artist = album.map(|album| album.artist.replace(", ", "; ")).filter(|artist| artist != "Various artists");
-        let wish = (cover.to_owned(), artist.unwrap_or_else(|| track.artists.clone()), track.album.clone());
+        let artist = album.map(|album| self.lead_of(album)).filter(|artist| artist != "Various artists");
+        let artist = artist.unwrap_or_else(|| track.artists.clone());
+        let titles = Titles::from([(normalize(shelf::credited(&artist).next().unwrap_or_default()), vec![track.title.clone()])]);
+        let wish = (cover.to_owned(), artist, track.album.clone(), titles);
         if wish.1.is_empty() || wish.2.is_empty() {
             return;
         }
@@ -261,7 +396,7 @@ impl VelaApp {
         }
         let (sender, ctx, folder) = (self.discover.covers.0.clone(), ctx.clone(), self.paths.catalog());
         std::thread::spawn(move || {
-            let catalog = Catalog::new(folder, false);
+            let mut catalog = Catalog::new(folder, false);
             loop {
                 let next = {
                     let mut list = wishes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -269,7 +404,8 @@ impl VelaApp {
                     list.1 = next.is_some();
                     next
                 };
-                let Some((cover, artist, album)) = next else { return };
+                let Some((cover, artist, album, titles)) = next else { return };
+                catalog.songs = titles;
                 match catalog.cover_of(&artist, &album) {
                     Ok(Some(address)) => {
                         if sender.send((cover, address)).is_err() {
@@ -357,6 +493,22 @@ impl VelaApp {
         self.catalog_switches(ui, palette);
         let ready = self.discover.songs(id).is_some();
         self.draw_progress(ui, &ask, !ready, "MusicBrainz has no songs for this album", palette);
+        self.draw_more_by(ui, id, palette);
+    }
+
+    /// Below the songs of an album of the library: what is left to find out,
+    /// and more by whoever made it.
+    pub(super) fn draw_album_rest(&mut self, ui: &mut Ui, key: &str, palette: &Palette) {
+        let ask = Ask::Album(key.to_owned());
+        self.look_up(ask.clone(), ui.ctx());
+        self.draw_progress(ui, &ask, false, "", palette);
+        if let Some(id) = self.discover.wholes.get(key).cloned() {
+            self.draw_more_by(ui, &id, palette);
+        }
+    }
+
+    fn draw_more_by(&mut self, ui: &mut Ui, id: &str, palette: &Palette) {
+        let ready = self.discover.songs(id).is_some();
         let Some(release) = self.discover.release(id).filter(|release| ready && !release.artist_id.is_empty()).cloned() else { return };
         let more = Ask::Person(release.artist_id.clone());
         self.look_up(more.clone(), ui.ctx());
@@ -447,7 +599,7 @@ impl VelaApp {
                 let left = at.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     // Asked anew with the next picture.
-                    self.discover.found.remove(ask);
+                    self.ask_again(ask);
                     ui.ctx().request_repaint();
                     return;
                 }
@@ -464,8 +616,14 @@ impl VelaApp {
         if again {
             let place = Rect::from_center_size(pos2(area.right() - 60.0, rect.center().y), vec2(120.0, 38.0));
             if widgets::Cell::new("Try again").text("Try again").show(ui, place, ("again", ask), palette).clicked() {
-                self.discover.found.remove(ask);
+                self.ask_again(ask);
             }
+        }
+    }
+
+    fn ask_again(&mut self, ask: &Ask) {
+        if let Some(found) = self.discover.found.get_mut(ask) {
+            found.again = true;
         }
     }
 
@@ -494,7 +652,7 @@ impl VelaApp {
 
     pub(super) fn catalog_toggle(&mut self, ui: &mut Ui, palette: &Palette) {
         let mut on = self.settings.look_up;
-        let detail = "Names of artists and albums go to MusicBrainz, the Cover Art Archive and ListenBrainz";
+        let detail = "Names of artists, albums and songs go to MusicBrainz, the Cover Art Archive and ListenBrainz";
         if widgets::toggle(ui, &mut on, "Look up covers and new music", detail, palette) {
             self.settings.look_up = on;
             self.discover.wished.clear();
@@ -565,7 +723,55 @@ mod tests {
         assert!(rig.app.discover.found[&ask].done);
         rig.app.discover.found.insert(ask.clone(), found(Instant::now()));
         rig.frame(vec![]);
-        assert!(!rig.app.discover.found.contains_key(&ask));
+        assert!(rig.app.discover.found[&ask].again);
+    }
+
+    #[test]
+    fn a_song_from_youtube_moves_to_its_album() {
+        let mut rig = rig(Settings::default());
+        let song = Song { title: "Seven".into(), artists: "Dee".into(), video: "video-00002".into(), album_id: "yt-video-00002".into(), seconds: 200, ..Song::default() };
+        let track = rig.app.place_songs(vec![song])[0];
+        let key = rig.app.library.tracks[track].id.clone();
+        let file = rig._folder.path().join("data/downloads/Dee - Seven.wav");
+        crate::files::tests::silence(&file, 200, None);
+        rig.app.downloaded(vec![crate::files::Link { key: key.clone(), path: file, seconds: 200 }], Vec::new(), &[]);
+        assert_eq!(rig.app.homeless(), [(key.clone(), "Dee".to_owned(), "Seven".to_owned())]);
+        rig.app.open(Page::Album("yt-video-00002".into()));
+        rig.frame(vec![]);
+        let album = Release { id: "h".into(), title: "Harbour".into(), artists: "Dee".into(), ..Release::default() };
+        rig.app.discover.sender.send((Ask::Homes, News::Home(key, album))).unwrap();
+        rig.frame(vec![]);
+        assert_eq!(rig.app.page, Page::Album("mb-h".into()));
+        assert_eq!((rig.app.page_name(&rig.app.page), rig.app.page_tracks()), ("Harbour".to_owned(), vec![track]));
+        assert!(rig.app.homeless().is_empty());
+        assert_eq!(Wanted::load(&rig.app.paths.wanted()).songs.iter().filter(|song| song.album == "Harbour").count(), 1);
+    }
+
+    #[test]
+    fn an_album_with_some_songs_here_shows_all_of_them() {
+        let mut rig = rig(Settings::default());
+        rig.app.wanted.tube = true;
+        let artist = rig.app.shelf.artist("Ada").unwrap();
+        let first = rig.app.shelf.artists[artist].albums.iter().find(|album| rig.app.shelf.albums[**album].name == "First").copied().unwrap();
+        let (key, own) = (rig.app.shelf.albums[first].key.clone(), rig.app.shelf.albums[first].tracks.clone());
+        let ask = Ask::Album(key.clone());
+        let song = |title: &str| Song { title: title.into(), artists: "Ada".into(), album: "First".into(), album_id: "mb-f".into(), seconds: 200, ..Song::default() };
+        let about = Release { id: "f".into(), title: "First".into(), artists: "Ada".into(), ..Release::default() };
+        let mut tell = |songs: Vec<Song>| {
+            rig.app.discover.sender.send((ask.clone(), News::Release(Box::new(about.clone()), songs))).unwrap();
+            rig.app.open(Page::Album(key.clone()));
+            rig.frame(vec![]);
+            rig.frame(vec![]);
+            rig.app.page_tracks()
+        };
+        // Another album of the same name changes nothing.
+        assert_eq!(tell(vec![song("Else")]), own);
+        let rows = tell(vec![song("Zero"), song("Two"), song("Three more")]);
+        let titles: Vec<&str> = rows.iter().map(|track| rig.app.library.tracks[*track].title.as_str()).collect();
+        // In the album's order, and what only the listener has at the end.
+        assert_eq!(titles, ["Zero", "Two", "Three more", "One"]);
+        assert!(own.iter().all(|track| rows.contains(track)));
+        assert_eq!(rig.app.tracks_of(&Page::Album(key)), own);
     }
 
     /// From the catalog to sound, muted.

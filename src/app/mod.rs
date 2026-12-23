@@ -511,18 +511,25 @@ impl VelaApp {
                 SearchIn::Catalog => Vec::new(),
                 SearchIn::YouTube(_) => self.online.songs.clone(),
             },
-            Page::Album(key) => self
-                .shelf
-                .find(key)
-                .map(|album| {
-                    // What plays comes first, then what is not here yet.
-                    let mut rest = album.rest.clone();
-                    rest.sort_by_key(|track| !self.playable(*track));
-                    [album.tracks.clone(), rest].concat()
-                })
-                .unwrap_or_default(),
+            Page::Album(key) => self.album_rows(key),
             page => self.tracks_of(page),
         }
+    }
+
+    /// All songs of an album in its order, as far as they are known, and then
+    /// what else is here: what plays first.
+    fn album_rows(&self, key: &str) -> Vec<usize> {
+        let mut rows = self.discover.whole(key).cloned().unwrap_or_default();
+        if let Some(album) = self.shelf.find(key) {
+            let mut rest = album.rest.clone();
+            rest.sort_by_key(|track| !self.playable(*track));
+            for track in album.tracks.iter().copied().chain(rest) {
+                if !rows.contains(&track) {
+                    rows.push(track);
+                }
+            }
+        }
+        rows
     }
 
     fn page_name(&self, page: &Page) -> String {
