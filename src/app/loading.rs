@@ -4,7 +4,12 @@ use super::*;
 
 pub(super) fn files_of(library: &Library) -> Vec<usize> {
     let tracks = library.tracks.iter().enumerate();
-    tracks.filter(|(_, track)| !track.missing()).map(|(index, _)| index).collect()
+    tracks.filter(|(_, track)| track.here()).map(|(index, _)| index).collect()
+}
+
+/// Whether playlists show a song: a file, or one YouTube stands in for.
+pub(super) fn listed(track: &TrackRef, tube: bool) -> bool {
+    track.kept_out.is_none() && (!track.missing() || tube || !track.video.is_empty())
 }
 
 /// Match the songs imports left missing against the library. Those that have
@@ -59,13 +64,13 @@ pub(super) fn take_places(names: &HashMap<String, String>, store: &mut PlaylistS
 /// Learn which songs go together, from the files only: Drift should never
 /// run into a song that is not there.
 pub(super) fn relate(library: &Library, shelf: &Shelf, playlists: &[Playlist]) -> Affinity {
-    let here = |track: &usize| !library.tracks[*track].missing();
+    let here = |track: &usize| library.tracks[*track].here();
     let artists: Vec<Vec<String>> = library
         .tracks
         .iter()
-        .map(|track| match track.missing() {
-            true => Vec::new(),
-            false => shelf::credited(&track.artists).map(normalize).collect(),
+        .map(|track| match track.here() {
+            false => Vec::new(),
+            true => shelf::credited(&track.artists).map(normalize).collect(),
         })
         .collect();
     let albums: Vec<String> = (0..library.tracks.len())
@@ -196,10 +201,7 @@ impl VelaApp {
 
     pub(super) fn refresh_playlists(&mut self) {
         let tube = self.wanted.tube || self.settings.through == Through::YouTube;
-        let shown = |track: &TrackRef| {
-            !track.missing() || tube || !track.video.is_empty()
-        };
-        self.playlists = shelf::playlists(&self.library, &self.store, &self.ids, &shown);
+        self.playlists = shelf::playlists(&self.library, &self.store, &self.ids, &|track| listed(track, tube));
         self.index_missing();
         self.sidebar.dirty = true;
         self.list.rows_key = 0;
@@ -207,22 +209,24 @@ impl VelaApp {
 
     pub(super) fn update_durations(&mut self) {
         use std::sync::mpsc::TryRecvError;
-        let Some(receiver) = &self.durations else {
+        let Some(receiver) = self.durations.take() else {
             return;
         };
         loop {
             match receiver.try_recv() {
-                Ok((index, seconds)) if seconds > 0 => {
+                Ok((index, Ok(seconds))) if seconds > 0 => {
                     self.library.tracks[index].duration_seconds = seconds;
-                    self.search_index.update_duration(index, seconds);
                     self.list.rows_key = 0;
                 }
+                Ok((index, Err(error))) => {
+                    self.leave_out(index, &error);
+                }
                 Ok(_) => {}
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.durations = None;
+                Err(TryRecvError::Empty) => {
+                    self.durations = Some(receiver);
                     break;
                 }
+                Err(TryRecvError::Disconnected) => break,
             }
         }
     }

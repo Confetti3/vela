@@ -144,14 +144,14 @@ fn print_help() {
         "Vela - local-first music player\n\n\
          Usage: vela [--view VIEW] [--track TEXT | --track-index N] [OPTIONS]\n\n\
          Views: home, songs, liked, artists, albums, playlists, search, sky, logbook, import,\n\
-         missing, settings\n\n\
+         folders, hidden, missing, settings\n\n\
          Options:\n\
            --data-root PATH   Folder containing library/ and catalog/\n\
            --library PATH     Override the audio library folder\n\
            --catalog PATH     Override the catalog folder\n\
            --query TEXT       Pre-fill search and show matching tracks\n\
            --select TEXT      Open a matching artist, album, or playlist\n\
-           --import PATH      Import playlists from a .zip, .csv or .json file\n\
+           --import PATH      Import playlists from a .zip, .csv, .json, .m3u or .m3u8 file\n\
            --playback-log PATH  Write playback state/position events to a file\n\
            --screenshot PATH    Capture this view once and close the app\n\
            --show NAME        Open stage, mini, palette, queue, lyrics, shortcuts,\n\

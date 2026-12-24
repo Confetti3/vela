@@ -1,32 +1,65 @@
 //! Right-click menus and dialogs.
 
 use super::*;
+use crate::export::Format;
 use crate::icons::{self, Icon};
 use crate::widgets;
-use egui::{Align2, Key, Sense, pos2};
+use egui::containers::menu::{MenuConfig, MenuState, SubMenu};
+use egui::{Align2, Key, PopupCloseBehavior, Sense, pos2};
 
 /// A menu row with an icon. Closes the menu when clicked.
 pub(super) fn item(ui: &mut Ui, icon: Icon, label: &str, palette: &Palette) -> bool {
-    let galley = widgets::galley(ui, label, theme::regular(14.0), palette.text, 260.0);
-    let width = (galley.size().x + 52.0).max(ui.available_width()).max(190.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-    widgets::describe(&response, egui::Role::Button, label);
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 0.0, palette.surface_hover);
-    }
-    icons::paint(ui, icon, pos2(rect.left() + 18.0, rect.center().y), 16.0, palette.secondary);
-    let at = pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, palette.text);
-    if response.clicked() {
+    let clicked = row(ui, Some(icon), label, false, palette).clicked();
+    if clicked {
         ui.close();
-        return true;
     }
-    false
+    clicked
 }
 
-fn submenu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
-    ui.menu_button(format!("      {label}"), |ui| {
+/// A menu row to turn on or off. The menu stays open for the next one.
+pub(super) fn check(ui: &mut Ui, on: bool, label: &str, palette: &Palette) -> bool {
+    let response = row(ui, on.then_some(Icon::Check), label, false, palette);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
+    response.clicked()
+}
+
+/// A menu row that opens more rows beside it.
+pub(super) fn branch(ui: &mut Ui, icon: Option<Icon>, label: &str, close: PopupCloseBehavior, palette: &Palette, content: impl FnOnce(&mut Ui)) {
+    let response = row(ui, icon, label, true, palette);
+    let config = MenuConfig::new().close_behavior(close);
+    SubMenu::new().config(config).show(ui, &response, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        content(ui);
+    });
+}
+
+/// `more` marks a row that opens others, and stays lit while they are open.
+fn row(ui: &mut Ui, icon: Option<Icon>, label: &str, more: bool, palette: &Palette) -> egui::Response {
+    let galley = widgets::galley(ui, label, theme::regular(14.0), palette.text, 260.0);
+    // As wide as the widest row: what is available first is only a guess.
+    let room = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let arrow = if more { 24.0 } else { 0.0 };
+    let width = (galley.size().x + 52.0 + arrow).max(room).max(190.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    widgets::describe(&response, egui::Role::Button, label);
+    let open = more && MenuState::from_ui(ui, |state, _| state.open_item == Some(SubMenu::id_from_widget_id(response.id)));
+    if open || response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 0.0, palette.surface_hover);
+    }
+    if more {
+        icons::paint(ui, Icon::ChevronRight, pos2(rect.right() - 16.0, rect.center().y), 12.0, palette.secondary);
+    }
+    if let Some(icon) = icon {
+        icons::paint(ui, icon, pos2(rect.left() + 18.0, rect.center().y), 16.0, palette.secondary);
+    }
+    let at = pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, palette.text);
+    response
+}
+
+/// A branch that may be long, such as every playlist.
+fn submenu(ui: &mut Ui, label: &str, palette: &Palette, content: impl FnOnce(&mut Ui)) {
+    branch(ui, None, label, PopupCloseBehavior::CloseOnClick, palette, |ui| {
         egui::ScrollArea::vertical().max_height(360.0).show(ui, content);
     });
 }
@@ -43,6 +76,10 @@ impl VelaApp {
     ) {
         let Some(&first) = tracks.first() else { return };
         ui.spacing_mut().item_spacing.y = 0.0;
+        if tracks.iter().any(|track| self.library.tracks[*track].kept_out.is_some()) {
+            self.kept_out_menu(ui, tracks, palette);
+            return;
+        }
         let missing: Vec<usize> = tracks.iter().copied().filter(|track| self.missing(*track)).collect();
         if self.page == Page::Missing && !missing.is_empty() {
             self.missing_menu(ui, &missing, palette);
@@ -124,27 +161,32 @@ impl VelaApp {
         if item(ui, icon, label, palette) {
             self.act(Action::Like(tracks.to_vec(), !all_liked));
         }
-        let names: Vec<(String, String)> = self
-            .playlists
-            .iter()
-            .map(|playlist| (playlist.key.clone(), playlist.name.clone()))
-            .collect();
-        submenu(ui, "Add to playlist", |ui| {
-            if item(ui, Icon::Plus, "New playlist", palette) {
-                self.act(Action::NewPlaylist(tracks.to_vec()));
-            }
-            ui.separator();
-            for (key, name) in names {
-                if item(ui, Icon::ListMusic, &name, palette) {
-                    self.act(Action::AddTo(key, tracks.to_vec()));
-                }
-            }
-        });
+        self.add_to_menu(ui, tracks, "", palette);
         if let Some((key, rows)) = rows
             && item(ui, Icon::Trash2, "Remove from this playlist", palette)
         {
             self.act(Action::RemoveRows(key.to_owned(), rows.to_vec()));
         }
+        if item(ui, Icon::EyeOff, "Hide", palette) {
+            self.act(Action::Hide(tracks.to_vec(), true));
+        }
+    }
+
+    /// The playlists to add songs to, and a new one with a name to suggest.
+    fn add_to_menu(&mut self, ui: &mut Ui, tracks: &[usize], name: &str, palette: &Palette) {
+        let lists: Vec<(String, String)> =
+            self.playlists.iter().map(|playlist| (playlist.key.clone(), playlist.name.clone())).collect();
+        submenu(ui, "Add to playlist", palette, |ui| {
+            if item(ui, Icon::Plus, "New playlist", palette) {
+                self.act(Action::NewPlaylist(tracks.to_vec(), name.to_owned()));
+            }
+            ui.separator();
+            for (key, name) in lists {
+                if item(ui, Icon::ListMusic, &name, palette) {
+                    self.act(Action::AddTo(key, tracks.to_vec()));
+                }
+            }
+        });
     }
 
     fn place_menu(&mut self, ui: &mut Ui, first: usize, palette: &Palette) {
@@ -156,7 +198,7 @@ impl VelaApp {
                 self.act(Action::Open(Page::Artist(name)));
             }
         } else {
-            submenu(ui, "Go to artist", |ui| {
+            submenu(ui, "Go to artist", palette, |ui| {
                 for artist in credits {
                     let name = self.shelf.artists[artist].name.clone();
                     if item(ui, Icon::UserRound, &name, palette) {
@@ -170,6 +212,11 @@ impl VelaApp {
         {
             let key = self.shelf.albums[album].key.clone();
             self.act(Action::Open(Page::Album(key)));
+        }
+        if let Some(folder) = self.folder_of(first)
+            && item(ui, Icon::Folder, "Go to folder", palette)
+        {
+            self.act(Action::Open(folder));
         }
         ui.separator();
         if item(ui, Icon::Copy, "Copy title and artist", palette) {
@@ -221,8 +268,11 @@ impl VelaApp {
             self.act(Action::DriftFrom(tracks.iter().copied().take(25).collect()));
         }
         ui.separator();
-        if !tracks.is_empty() && item(ui, Icon::Download, "Export as CSV", palette) {
-            self.act(Action::Export(self.whole(page), self.page_name(page)));
+        let files = tracks.iter().any(|track| !self.missing(*track));
+        for (label, format, on) in [("Export as CSV", Format::Csv, !tracks.is_empty()), ("Export as M3U8", Format::M3u8, files)] {
+            if on && item(ui, Icon::Download, label, palette) {
+                self.act(Action::Export(self.whole(page), self.page_name(page), format));
+            }
         }
         let pinned = self.settings.pins.contains(&key);
         let (icon, label) = if pinned {
@@ -247,8 +297,12 @@ impl VelaApp {
             if item(ui, Icon::Trash2, "Delete playlist", palette) {
                 self.act(Action::DeletePlaylist(key));
             }
-        } else if item(ui, Icon::ListPlus, "Save as playlist", palette) {
-            self.act(Action::NewPlaylist(tracks));
+        } else {
+            let name = self.page_name(page);
+            if item(ui, Icon::ListPlus, "Save as playlist", palette) {
+                self.act(Action::NewPlaylist(tracks.clone(), name.clone()));
+            }
+            self.add_to_menu(ui, &tracks, &name, palette);
         }
     }
 
@@ -270,6 +324,8 @@ impl VelaApp {
         match page {
             Page::Liked => self.liked_rows.clone(),
             Page::Missing => self.missing_rows.clone(),
+            Page::Hidden => self.kept_out(),
+            Page::Folder(path) => self.folder_songs(path),
             Page::Songs => self.files.clone(),
             Page::Artist(name) => self
                 .shelf
@@ -454,7 +510,7 @@ impl VelaApp {
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
-                                    self.actions.push(Action::Undo(undo));
+                                    self.actions.push(undo);
                                 }
                             }
                         });

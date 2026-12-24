@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Broken files to pass in one go. A library full of them should not hold up
+/// the window.
+const MOST_BROKEN: usize = 200;
+
 impl VelaApp {
     pub(super) fn gain(&self, track: usize) -> f32 {
         if !self.settings.level_loudness {
@@ -13,42 +17,58 @@ impl VelaApp {
     }
 
     pub(super) fn play_list(&mut self, tracks: &[usize], at: usize, origin: Origin, shuffle: bool) {
-        // Songs that cannot play are left out; start at the next one that can.
-        let start = (at..tracks.len()).chain(0..at).find(|at| self.playable(tracks[*at]));
-        let Some(start) = start else {
-            if let Some(first) = tracks.first() {
-                self.explain_missing(*first);
+        if !tracks.iter().any(|track| self.playable(*track)) {
+            if let Some(track) = tracks.get(at) {
+                self.explain_absent(*track);
             }
             return;
-        };
+        }
+        // Songs that cannot play are left out; start at the next one that can.
+        let Some(start) = self.start_first(tracks, at) else { return };
+        let track = tracks[start];
         let at = tracks[..start].iter().filter(|track| self.playable(**track)).count();
         let tracks: Vec<usize> = tracks.iter().copied().filter(|track| self.playable(*track)).collect();
-        let tracks = tracks.as_slice();
-        let track = tracks[at];
-        if self.start_track(track, Duration::ZERO) {
-            self.queue
-                .start_with_seed_at(track, tracks, at, shuffle, seed());
-            self.origin = origin;
-            if !self.origin.key.is_empty() {
-                self.last_opened
-                    .insert(self.origin.key.clone(), dates::now());
-                self.sidebar.dirty = true;
-            }
-            self.log_event("play");
-            self.persist();
+        self.queue.start_with_seed_at(track, &tracks, at, shuffle, seed());
+        self.origin = origin;
+        if !self.origin.key.is_empty() {
+            self.last_opened.insert(self.origin.key.clone(), dates::now());
+            self.sidebar.dirty = true;
         }
+        self.log_event("play");
+        self.persist();
     }
 
-    pub(super) fn explain_missing(&mut self, track: usize) {
-        let title = &self.library.tracks[track].title;
-        self.toast(format!("{title} has no file yet. Right-click it to choose one or find it in a shop"));
+    /// Start the first of these that plays, from `at` on and around.
+    fn start_first(&mut self, tracks: &[usize], at: usize) -> Option<usize> {
+        for start in (at..tracks.len()).chain(0..at) {
+            let track = tracks[start];
+            if self.playable(track) && self.start_track(track, Duration::ZERO) {
+                return Some(start);
+            }
+            if self.playable(track) {
+                return None; // the song is fine, but the output is not
+            }
+        }
+        None
+    }
+
+    /// Why a song does not play.
+    pub(super) fn explain_absent(&mut self, track: usize) {
+        let song = &self.library.tracks[track];
+        let title = &song.title;
+        self.toast(match song.kept_out {
+            Some(KeptOut::Hidden) => format!("{title} is hidden. Right-click it to show it again"),
+            Some(KeptOut::Unreadable) => format!("Vela cannot read the file of {title}"),
+            None => format!("{title} has no file yet. Right-click it to choose one or find it in a shop"),
+        });
     }
 
     /// Hand a file to the player. The queue is not touched, so a failure
-    /// leaves the previous track and position as they were.
+    /// leaves the previous track and position as they were. A song that is
+    /// not playable afterwards has nothing in it to play.
     pub(super) fn start_track(&mut self, track: usize, fade: Duration) -> bool {
         if !self.playable(track) {
-            self.explain_missing(track);
+            self.explain_absent(track);
             return false;
         }
         self.finish_listening();
@@ -68,8 +88,12 @@ impl VelaApp {
                 true
             }
             Err(error) => {
-                self.toast(format!("Could not play this song: {error:#}"));
                 self.player.clear_error();
+                if self.leave_out(track, &error) {
+                    self.explain_absent(track);
+                } else {
+                    self.toast(format!("Could not play this song: {error:#}"));
+                }
                 self.log_event("error");
                 false
             }
@@ -94,19 +118,65 @@ impl VelaApp {
         // First, so that the songs after it are known.
         self.queue.set_position(position);
         let started = self.start_track(track, fade);
-        if !started {
-            self.queue.set_position(previous);
-        } else {
+        if started {
             self.log_event("play");
-            self.persist();
+        } else {
+            self.queue.set_position(previous);
+            if !self.playable(track) {
+                self.queue.retain(|other| other != track);
+            }
         }
+        self.persist();
         started
+    }
+
+    /// Play the song the queue is at, or the first after it that plays.
+    fn play_here(&mut self) -> bool {
+        self.travel(Duration::ZERO, |app| !app.queue.is_empty())
+    }
+
+    /// Move through the queue until a song starts. `step` takes the queue to
+    /// the next place to try. Songs with nothing to play leave it on the way.
+    fn travel(&mut self, fade: Duration, step: impl Fn(&mut Self) -> bool) -> bool {
+        for _ in 0..MOST_BROKEN {
+            let here = self.queue.position();
+            let more = step(self);
+            let there = self.queue.position();
+            self.queue.set_position(here);
+            if !more {
+                return false;
+            }
+            let track = self.queue.tracks()[there];
+            if self.play_queue_at(there, fade) {
+                return true;
+            }
+            if self.playable(track) {
+                return false; // the song is fine, but the output is not
+            }
+        }
+        false
+    }
+
+    /// Take songs out of the queue. When the one that plays goes, the next
+    /// that stays carries on.
+    pub(super) fn drop_from_queue(&mut self, gone: &HashSet<usize>) {
+        if self.is_active() && self.current().is_some_and(|track| gone.contains(&track)) {
+            self.advance(Duration::ZERO);
+        }
+        if !self.queue.retain(|track| !gone.contains(&track)) {
+            // It was paused, or nothing followed.
+            self.finish_listening();
+            self.player.stop();
+            self.online.waiting = None;
+            self.resume_at = (!self.queue.is_empty()).then_some(0.0);
+        }
+        self.persist();
     }
 
     pub(super) fn toggle_playback(&mut self) {
         if self.queue.is_empty() {
             // Nothing queued: play what the page shows, or the liked songs.
-            let mut tracks = self.page_tracks();
+            let mut tracks = self.page_songs();
             let mut origin = self.page_origin();
             if tracks.is_empty() {
                 tracks = self.liked_rows.clone();
@@ -126,34 +196,24 @@ impl VelaApp {
             self.log_event("pause");
             self.persist();
         } else {
-            let resume = self.resume_at.unwrap_or(0.0);
-            if self.play_queue_at(self.queue.position(), Duration::ZERO) && resume > 1.0 {
+            let (resume, song) = (self.resume_at.unwrap_or(0.0), self.current());
+            if self.play_here() && resume > 1.0 && self.current() == song {
                 self.seek_to(resume);
             }
         }
     }
 
     pub(super) fn next(&mut self) {
-        let previous = self.queue.position();
-        if self.queue.next_manual().is_some() || self.extend_with_drift() {
-            let target = self.queue.position();
-            self.queue.set_position(previous);
-            self.play_queue_at(target, Duration::ZERO);
-        }
+        self.travel(Duration::ZERO, |app| app.queue.next_manual().is_some() || app.extend_with_drift());
     }
 
     pub(super) fn previous(&mut self) {
         if self.queue.is_empty() {
             return;
         }
-        let previous = self.queue.position();
-        if self.position() > 3.0 || self.queue.previous().is_none() {
+        if self.position() > 3.0 || !self.travel(Duration::ZERO, |app| app.queue.previous().is_some()) {
             self.seek_to(0.0);
-            return;
         }
-        let target = self.queue.position();
-        self.queue.set_position(previous);
-        self.play_queue_at(target, Duration::ZERO);
     }
 
     /// Add a related song after the queue and move onto it.
@@ -163,7 +223,9 @@ impl VelaApp {
         }
         let tracks = self.queue.tracks();
         let recent: Vec<usize> = tracks.iter().rev().take(5).copied().collect();
-        let exclude: HashSet<usize> = tracks.iter().rev().take(200).copied().collect();
+        // With nothing alike left it takes any song, so name those it cannot.
+        let absent = (0..self.library.tracks.len()).filter(|track| !self.library.tracks[*track].here());
+        let exclude: HashSet<usize> = tracks.iter().rev().take(200).copied().chain(absent).collect();
         let Some(track) = self.affinity.drift(&recent, &exclude, seed()) else {
             return false;
         };
@@ -229,10 +291,12 @@ impl VelaApp {
             } else if remaining < 8.0 + fade
                 && let Some((next, path)) = ready
             {
-                if !self.player.is_prepared(&path) {
-                    self.player.prepare(&path);
+                match self.player.prepare(&path) {
+                    Err(error) if self.leave_out(next, &error) => {
+                        self.queue.retain(|track| track != next);
+                    }
+                    _ => self.analyses.request(next, &path, ctx),
                 }
-                self.analyses.request(next, &path, ctx);
             } else if let Some(next) = next {
                 self.fetch_ahead(next, ctx);
             } else {
@@ -253,11 +317,7 @@ impl VelaApp {
             self.toast("Sleep timer: stopped after the song");
             return;
         }
-        let previous = self.queue.position();
-        let more = self.queue.auto_next().is_some() || self.extend_with_drift();
-        let target = self.queue.position();
-        self.queue.set_position(previous);
-        if more && self.play_queue_at(target, fade) {
+        if self.travel(fade, |app| app.queue.auto_next().is_some() || app.extend_with_drift()) {
             return;
         }
         if !fade.is_zero() {
@@ -340,7 +400,7 @@ impl VelaApp {
             } else if paused {
                 self.resume_at = Some(0.0);
             } else {
-                self.play_queue_at(self.queue.position(), Duration::ZERO);
+                self.play_here();
             }
         }
         self.persist();

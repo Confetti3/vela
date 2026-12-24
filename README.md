@@ -26,7 +26,10 @@ You don't need an account. Vela never changes your music files.
 - **Logbook.** What you played, when and how much. It stays on your computer.
 - **MilkDrop.** The old visuals, with thousands of presets you can download inside Vela.
 - **Seasons and a crew.** Snow, leaves and petals pile up on the player. You unlock the crew by listening. You can turn both off.
-- **Playlists.** Make your own, or import them from YouTube, an [Exportify](https://exportify.app/) CSV or Spotify's own data download.
+- **Playlists.** Make your own, or import them from YouTube, M3U files, an [Exportify](https://exportify.app/) CSV or Spotify's own data download.
+- **Folders.** Browse your music the way it is on disk. One click turns every folder into a playlist.
+- **Hide what you do not use.** Buttons, tabs, columns and the parts of Home can all go. Right-click anywhere and open View.
+- **Hide songs.** Songs you never want to hear stay out of lists and shuffle. You can bring them back.
 - **The rest.** Gapless playback, crossfade, a ten-band equalizer, synced lyrics, media keys, a mini player, and `Ctrl+K` to find anything.
 
 The [guide](docs/guide.md) has the full list, the shortcuts and where Vela keeps its files.
@@ -53,7 +56,7 @@ Vela has no paid certificate yet, so your computer warns you the first time:
 
 Vela tells you when there is a new version and installs it when you click. The .deb is updated by hand.
 
-It plays MP3, FLAC, Ogg Vorbis, WAV and M4A. AAC and Opus files may be listed but not play.
+It plays MP3, FLAC, Ogg Vorbis, WAV and M4A. It leaves out files it cannot read, such as Opus and raw AAC, and lists them in Settings.
 
 ## Songs from YouTube
 

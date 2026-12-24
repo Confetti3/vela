@@ -1,9 +1,11 @@
 //! The library index: playlists, albums or artists, one ruled line each.
 
+use super::pages::Card;
 use super::*;
 use crate::icons::{self, Icon};
-use crate::settings::{LibraryFilter, LibrarySort};
+use crate::parts::Part;
 use crate::pixel;
+use crate::settings::{LibraryFilter, LibrarySort};
 use crate::widgets::Cell;
 use egui::{Sense, Stroke, StrokeKind};
 
@@ -22,6 +24,20 @@ struct Item {
     round: bool,
 }
 
+impl Item {
+    fn new(card: Card) -> Self {
+        Self {
+            key: card.page.key(),
+            page: card.page,
+            name: card.title,
+            detail: card.detail,
+            covers: card.covers,
+            pinned: false,
+            round: card.round,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SidebarState {
     items: Vec<Item>,
@@ -38,6 +54,8 @@ pub(super) struct DraggedTracks {
     pub tracks: Vec<usize>,
     /// Playlist and rows they came from, for reordering.
     pub rows: Option<(String, Vec<usize>)>,
+    /// What the pointer carries: a song, a folder, or how many songs.
+    pub label: String,
 }
 
 impl VelaApp {
@@ -56,65 +74,30 @@ impl VelaApp {
             added: i64,
             size: usize,
         }
+        let row = |card: Card, added: i64, size: usize| Row { item: Item::new(card), added, size };
+        let shelf = &self.shelf;
         let mut rows: Vec<Row> = match state.0 {
-            LibraryFilter::Playlists => self
-                .playlists
-                .iter()
-                .map(|playlist| Row {
-                    added: playlist.added.iter().flatten().copied().max().unwrap_or(0),
-                    size: playlist.tracks.len(),
-                    item: Item {
-                        page: Page::Playlist(playlist.key.clone()),
-                        key: playlist.key.clone(),
-                        name: playlist.name.clone(),
-                        detail: pages::playlist_detail(playlist),
-                        covers: self.covers_of(&playlist.tracks),
-                        pinned: false,
-                        round: false,
-                    },
-                })
-                .collect(),
-            LibraryFilter::Albums => self
-                .shelf
-                .albums
-                .iter()
-                .map(|album| Row {
-                    added: album.added,
-                    size: album.tracks.len(),
-                    item: Item {
-                        page: Page::Album(album.key.clone()),
-                        key: format!("album:{}", album.key),
-                        name: album.name.clone(),
-                        detail: album.artist.clone(),
-                        covers: vec![album.cover.clone()],
-                        pinned: false,
-                        round: false,
-                    },
-                })
-                .collect(),
-            LibraryFilter::Artists => self
-                .shelf
-                .artists
-                .iter()
-                .map(|artist| Row {
-                    added: artist
-                        .albums
-                        .iter()
-                        .map(|album| self.shelf.albums[*album].added)
-                        .max()
-                        .unwrap_or(0),
-                    size: artist.tracks.len(),
-                    item: Item {
-                        page: Page::Artist(artist.name.clone()),
-                        key: format!("artist:{}", artist.name),
-                        name: artist.name.clone(),
-                        detail: widgets::count(artist.tracks.len(), "song"),
-                        covers: vec![artist.cover.clone()],
-                        pinned: false,
-                        round: true,
-                    },
-                })
-                .collect(),
+            LibraryFilter::Playlists => {
+                let newest = |playlist: &Playlist| playlist.added.iter().flatten().copied().max().unwrap_or(0);
+                let lists = self.playlists.iter();
+                lists.map(|playlist| row(self.playlist_card(playlist), newest(playlist), playlist.tracks.len())).collect()
+            }
+            LibraryFilter::Albums => {
+                let albums = shelf.albums.iter().enumerate();
+                albums.map(|(index, album)| row(self.album_card(index), album.added, album.tracks.len())).collect()
+            }
+            LibraryFilter::Artists => {
+                let newest = |artist: &shelf::Artist| artist.albums.iter().map(|album| shelf.albums[*album].added).max().unwrap_or(0);
+                let artists = shelf.artists.iter().enumerate();
+                artists.map(|(index, artist)| row(self.artist_card(index), newest(artist), artist.tracks.len())).collect()
+            }
+            LibraryFilter::Folders => {
+                let folders = &shelf.folders;
+                let top = folders.find("").filter(|_| query.is_empty());
+                // A search looks inside them as well.
+                let listed: Vec<_> = top.map_or_else(|| folders.all().collect(), |top| folders.inside(top).collect());
+                listed.into_iter().map(|folder| row(self.folder_card(folder), folder.added, folder.total)).collect()
+            }
         };
         rows.retain(|row| {
             query.is_empty()
@@ -133,7 +116,14 @@ impl VelaApp {
             (rank, name)
         });
         let mut items: Vec<Item> = rows.into_iter().map(|row| row.item).collect();
-        if state.0 == LibraryFilter::Playlists && (query.is_empty() || "liked songs".contains(&query))
+        if state.0 == LibraryFilter::Folders
+            && query.is_empty()
+            && let Some(top) = shelf.folders.find("")
+        {
+            let all = Item::new(self.folder_card(top));
+            items.insert(0, Item { name: "All folders".into(), pinned: true, ..all });
+        }
+        if state.0 == LibraryFilter::Playlists && self.settings.shows(Part::Likes) && (query.is_empty() || "liked songs".contains(&query))
         {
             items.insert(
                 0,
@@ -157,7 +147,22 @@ impl VelaApp {
         self.sidebar.built_for = Some(state);
     }
 
+    /// The tabs that are shown.
+    pub(super) fn library_tabs(&self) -> Vec<(LibraryFilter, &'static str, Part)> {
+        let mut tabs = vec![
+            (LibraryFilter::Playlists, "Playlists", Part::PlaylistTab),
+            (LibraryFilter::Albums, "Albums", Part::AlbumTab),
+            (LibraryFilter::Artists, "Artists", Part::ArtistTab),
+            (LibraryFilter::Folders, "Folders", Part::FolderTab),
+        ];
+        tabs.retain(|(.., part)| self.settings.shows(*part));
+        tabs
+    }
+
     pub(super) fn draw_sidebar(&mut self, ui: &mut Ui, palette: &Palette) {
+        if self.library_tabs().is_empty() {
+            return;
+        }
         self.build_items();
         let narrow = self.settings.sidebar_collapsed || ui.available_width() < 860.0;
         let panel = if narrow {
@@ -219,26 +224,28 @@ impl VelaApp {
     fn draw_full_sidebar(&mut self, ui: &mut Ui, palette: &Palette) {
         let width = ui.available_width() - 1.0;
         let (tabs, _) = ui.allocate_exact_size(vec2(width, TABS), Sense::hover());
-        let third = (width / 3.0).floor();
-        for (index, (filter, label)) in [
-            (LibraryFilter::Playlists, "Playlists"),
-            (LibraryFilter::Albums, "Albums"),
-            (LibraryFilter::Artists, "Artists"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let left = tabs.left() + index as f32 * third;
-            let right = if index == 2 { tabs.right() } else { left + third };
+        let names = self.library_tabs();
+        // Each as wide as its name needs, with the rest shared out.
+        let widths: Vec<f32> = names.iter().map(|(_, label, _)| Cell::new(label).text(label).width(ui)).collect();
+        let spare = (width - widths.iter().sum::<f32>()) / widths.len() as f32;
+        let mut left = tabs.left();
+        for (index, (filter, label, part)) in names.into_iter().enumerate() {
+            let last = index + 1 == widths.len();
+            let right = if last { tabs.right() } else { (left + widths[index] + spare).floor() };
             let rect = Rect::from_min_max(pos2(left, tabs.top()), pos2(right, tabs.bottom() - 1.0));
             let on = self.settings.library_filter == filter;
-            if Cell::new(label).text(label).active(on).show(ui, rect, label, palette).clicked() {
+            let tab = Cell::new(label).text(label).active(on).show(ui, rect, label, palette);
+            self.part_menu(&tab, Some(part));
+            // Songs carried here from another tab are on their way to a playlist.
+            let carried = filter == LibraryFilter::Playlists && tab.dnd_hover_payload::<DraggedTracks>().is_some();
+            if (tab.clicked() || carried) && !on {
                 self.settings.library_filter = filter;
                 self.persist();
             }
-            if index < 2 {
+            if !last {
                 widgets::vline(ui, tabs, right, palette);
             }
+            left = right;
         }
         widgets::hline(ui, tabs, tabs.bottom() - 1.0, palette);
         self.draw_library_tools(ui, width, palette);
@@ -279,11 +286,15 @@ impl VelaApp {
         ] {
             let cell = Rect::from_min_max(pos2(right - 37.0, rect.top()), pos2(right, rect.bottom() - 1.0));
             let on = id == 3 && self.sidebar.searching;
-            if Cell::new(label).icon(icon).active(on).show(ui, cell, ("library", id), palette).clicked() {
+            let button = Cell::new(label).icon(icon).active(on).show(ui, cell, ("library", id), palette);
+            if id == 2 && let Some(dragged) = button.dnd_release_payload::<DraggedTracks>() {
+                self.act(Action::NewPlaylist(dragged.tracks.clone(), String::new()));
+            }
+            if button.clicked() {
                 match id {
                     0 => self.settings.sidebar_collapsed = true,
                     1 => self.settings.sidebar_grid = !grid,
-                    2 => self.act(Action::NewPlaylist(Vec::new())),
+                    2 => self.act(Action::NewPlaylist(Vec::new(), String::new())),
                     _ => {
                         self.sidebar.searching = !self.sidebar.searching;
                         self.sidebar.query.clear();
@@ -309,7 +320,8 @@ impl VelaApp {
                     self.persist();
                 }
             }
-            if self.playlists.iter().any(|playlist| playlist.youtube) && menus::item(ui, Icon::Search, "Only from YouTube", palette) {
+            let youtube = self.settings.shows(Part::PlaylistTab) && self.playlists.iter().any(|playlist| playlist.youtube);
+            if youtube && menus::item(ui, Icon::Search, "Only from YouTube", palette) {
                 self.settings.library_filter = LibraryFilter::Playlists;
                 self.sidebar.searching = true;
                 self.sidebar.query = "YouTube".into();
@@ -326,7 +338,7 @@ impl VelaApp {
             rect.shrink2(vec2(14.0, 4.0)),
             egui::TextEdit::singleline(&mut self.sidebar.query)
                 .frame(egui::Frame::NONE)
-                .hint_text("Name of a playlist, album or artist")
+                .hint_text("Name of a playlist, album, artist or folder")
                 .align(egui::Align2::LEFT_CENTER),
         );
         if self.sidebar.query.is_empty() && !edit.has_focus() && !edit.lost_focus() {

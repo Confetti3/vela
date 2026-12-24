@@ -391,6 +391,18 @@ impl Queue {
         Some(removed.track)
     }
 
+    /// Drop every entry of the tracks `keep` turns down. The position stays on
+    /// its entry, or moves to the next one left. Returns whether it stayed.
+    pub fn retain(&mut self, keep: impl Fn(usize) -> bool) -> bool {
+        let stays = self.current().is_none_or(&keep);
+        let before = self.order.iter().take(self.position).filter(|entry| keep(entry.track)).count();
+        self.order.retain(|entry| keep(entry.track));
+        self.source.retain(|entry| keep(entry.track));
+        self.position = before.min(self.order.len().saturating_sub(1));
+        self.sync_tracks();
+        stays
+    }
+
     /// Restore a position after a failed audio start.
     pub fn set_position(&mut self, position: usize) {
         if position < self.order.len() {

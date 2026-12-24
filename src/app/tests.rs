@@ -5,6 +5,9 @@ use arrivals::*;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Vec2};
 
 mod arrivals;
+mod folders;
+mod kept_out;
+mod parts;
 
 pub(super) struct Rig {
     pub(super) app: VelaApp,
@@ -55,6 +58,8 @@ pub(super) fn rig(settings: Settings) -> Rig {
     // No test asks a server for anything.
     app.settings.look_up = false;
     app.settings.updates = false;
+    // The songs are empty files, which would be left out once they are read.
+    app.durations = None;
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx, theme::Scripts::default());
     egui_extras::install_image_loaders(&ctx);
@@ -168,6 +173,10 @@ fn every_page_draws_at_every_size_and_theme() {
         Page::Profile,
         Page::Import,
         Page::Missing,
+        Page::Hidden,
+        Page::Folder(String::new()),
+        Page::Folder("Ada".into()),
+        Page::Folder("Ada/First".into()),
         Page::Settings,
     ];
     rig.app.queue.start_with_seed_at(0, &[0, 1, 2, 3], 0, false, 1);
@@ -241,7 +250,7 @@ fn editing_an_imported_playlist_leaves_its_file_alone_and_can_be_undone() {
     assert_eq!(rig.app.playlists.len(), 1, "the original is replaced, not doubled");
 
     let undo = rig.app.toast.as_ref().unwrap().undo.clone().unwrap();
-    rig.app.apply(Action::Undo(undo), &ctx);
+    rig.app.apply(undo, &ctx);
     assert_eq!(rig.titles(&key), ["Two", "One", "Five", "Six"]);
     rig.app.apply(Action::RevertPlaylist(key.clone()), &ctx);
     assert_eq!(rig.titles(&rig.trip()), ["One", "Five", "Six"]);

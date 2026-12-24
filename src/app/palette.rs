@@ -85,7 +85,7 @@ impl VelaApp {
             command(Icon::MicVocal, "Show or hide lyrics", "K", Action::Panel(SidePanel::Lyrics)),
             command(Icon::Shuffle, "Turn shuffle on or off", "S", Action::Shuffle),
             command(Icon::Download, "Import playlists", "From YouTube or a file", Action::Open(Page::Import)),
-            command(Icon::Plus, "New playlist", "Ctrl N", Action::NewPlaylist(Vec::new())),
+            command(Icon::Plus, "New playlist", "Ctrl N", Action::NewPlaylist(Vec::new(), String::new())),
             command(Icon::Timer, "Sleep in 30 minutes", "", Action::SleepIn(Some(30))),
             command(Icon::Keyboard, "Keyboard shortcuts", "?", Action::Shortcuts),
             command(Icon::Mug, "Support Vela on Ko-fi", "", Action::Link(preferences::KOFI.into())),
@@ -97,6 +97,8 @@ impl VelaApp {
                 "Endless related songs",
                 Action::DriftFrom(vec![track]),
             ));
+            hits.push(command(Icon::ListMusic, "Show the list that is playing", "J", Action::ShowPlaying));
+            hits.push(command(Icon::EyeOff, "Hide this song", "", Action::Hide(vec![track], true)));
         }
         for (icon, page) in [
             (Icon::House, Page::Home),
@@ -105,9 +107,11 @@ impl VelaApp {
             (Icon::UserRound, Page::Artists),
             (Icon::Disc3, Page::Albums),
             (Icon::Library, Page::Playlists),
+            (Icon::Folder, Page::Folder(String::new())),
             (Icon::Telescope, Page::Sky),
             (Icon::ChartColumn, Page::Logbook),
             (Icon::UserRound, Page::Profile),
+            (Icon::EyeOff, Page::Hidden),
             (Icon::Settings, Page::Settings),
         ] {
             hits.push(command(icon, &self.page_name(&page), "Go to", Action::Open(page)));
@@ -159,11 +163,18 @@ impl VelaApp {
                 names.push(((rank, 2, name.len()), Page::Album(album.key.clone())));
             }
         }
+        for folder in self.shelf.folders.all() {
+            let name = normalize(&folder.name);
+            if let Some(rank) = fit(&name, &query) {
+                names.push(((rank, 3, name.len()), Page::Folder(folder.path.clone())));
+            }
+        }
         names.sort_by_key(|(rank, _)| *rank);
         for (rank, page) in names.into_iter().take(14) {
             let (kind, round) = match &page {
                 Page::Artist(_) => ("Artist", true),
                 Page::Album(_) => ("Album", false),
+                Page::Folder(_) => ("Folder", false),
                 _ => ("Playlist", false),
             };
             let covers = self.covers_of(&self.tracks_of(&page));

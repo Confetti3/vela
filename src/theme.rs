@@ -3,6 +3,7 @@
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -306,8 +307,8 @@ impl Scripts {
 /// A font that came with the system, mapped rather than read: these are up to
 /// 15 MB each, and only the few pages with the letters in use get loaded.
 /// Every one is mapped once and stays, because egui keeps using it.
-fn system_font(path: &std::path::Path) -> Option<&'static [u8]> {
-    static MAPPED: Mutex<BTreeMap<std::path::PathBuf, &'static [u8]>> = Mutex::new(BTreeMap::new());
+fn system_font(path: &Path) -> Option<&'static [u8]> {
+    static MAPPED: Mutex<BTreeMap<PathBuf, &'static [u8]>> = Mutex::new(BTreeMap::new());
     let mut mapped = MAPPED.lock().ok()?;
     if let Some(bytes) = mapped.get(path) {
         return Some(bytes);
@@ -317,47 +318,41 @@ fn system_font(path: &std::path::Path) -> Option<&'static [u8]> {
     // while they are open. Elsewhere they belong to the system, and an update
     // puts a new file in place of the old one. The map is never undone.
     let bytes: &'static [u8] = Box::leak(Box::new(unsafe { memmap2::Mmap::map(&file) }.ok()?));
+    // egui gives up on anything that is not an outline font.
+    if ![&b"\0\x01\0\0"[..], b"OTTO", b"ttcf", b"true"].iter().any(|kind| bytes.starts_with(kind)) {
+        return None;
+    }
     mapped.insert(path.to_owned(), bytes);
     Some(bytes)
 }
 
-/// Where the system keeps its fonts, and the files there for what the bundled
-/// ones lack: symbols, Japanese and Korean. Any that are missing are left out.
-struct SystemFonts {
-    folder: &'static str,
-    symbols: &'static [&'static str],
-    japanese: &'static [&'static str],
-    hangul: &'static [&'static str],
+/// Font files of the system for what the bundled ones lack: symbols, Japanese
+/// and Korean. Any that are missing are left out.
+#[cfg(any(windows, target_os = "macos"))]
+fn system_fonts(scripts: Scripts) -> Vec<PathBuf> {
+    let (folder, symbols, japanese, hangul) = if cfg!(windows) {
+        let windows = std::env::var_os("WINDIR").map_or_else(|| "C:/Windows".into(), PathBuf::from);
+        (windows.join("Fonts"), ["segoeui.ttf", "seguisym.ttf"], "YuGothM.ttc", "malgun.ttf")
+    } else {
+        let symbols = ["Supplemental/Arial Unicode.ttf", "Apple Symbols.ttf"];
+        ("/System/Library/Fonts".into(), symbols, "Hiragino Sans GB.ttc", "AppleSDGothicNeo.ttc")
+    };
+    let asked = [(scripts.japanese, japanese), (scripts.hangul, hangul)];
+    let scripts = asked.into_iter().filter(|(on, _)| *on).map(|(_, file)| file);
+    symbols.into_iter().chain(scripts).map(|file| folder.join(file)).collect()
 }
 
-const SYSTEM_FONTS: SystemFonts = if cfg!(windows) {
-    SystemFonts {
-        folder: "C:/Windows/Fonts",
-        symbols: &["segoeui.ttf", "seguisym.ttf"],
-        japanese: &["YuGothM.ttc"],
-        hangul: &["malgun.ttf"],
-    }
-} else if cfg!(target_os = "macos") {
-    SystemFonts {
-        folder: "/System/Library/Fonts",
-        symbols: &["Supplemental/Arial Unicode.ttf", "Apple Symbols.ttf"],
-        japanese: &["Hiragino Sans GB.ttc"],
-        hangul: &["AppleSDGothicNeo.ttc"],
-    }
-} else {
-    SystemFonts {
-        folder: "/usr/share/fonts",
-        symbols: &["truetype/dejavu/DejaVuSans.ttf", "TTF/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf"],
-        japanese: NOTO_CJK,
-        hangul: NOTO_CJK,
-    }
-};
-/// One file with all of these scripts, where Debian, Arch and Fedora put it.
-const NOTO_CJK: &[&str] = &[
-    "opentype/noto/NotoSansCJK-Regular.ttc",
-    "noto-cjk/NotoSansCJK-Regular.ttc",
-    "google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
-];
+/// Every distribution keeps other fonts in other places, so ask fontconfig,
+/// the way other programs there do.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_fonts(scripts: Scripts) -> Vec<PathBuf> {
+    let asked = [(true, "DejaVu Sans"), (scripts.japanese, "sans:lang=ja"), (scripts.hangul, "sans:lang=ko")];
+    let best = |pattern: &str| {
+        let found = std::process::Command::new("fc-match").args(["--format=%{file}", pattern]).output().ok()?;
+        Some(PathBuf::from(String::from_utf8(found.stdout).ok()?))
+    };
+    asked.into_iter().filter(|(on, _)| *on).filter_map(|(_, pattern)| best(pattern)).collect()
+}
 
 /// Bundled Hanken Grotesk and Departure Mono, with the system's fonts behind them
 /// for symbols and scripts they do not cover.
@@ -386,22 +381,14 @@ pub fn install_fonts(ctx: &egui::Context, scripts: Scripts) {
             .font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
-    let windows = std::env::var_os("WINDIR").filter(|_| cfg!(windows));
-    let folder = windows.map_or_else(|| SYSTEM_FONTS.folder.into(), |windows| std::path::PathBuf::from(windows).join("Fonts"));
     let mut fallbacks = Vec::new();
-    let mut system = SYSTEM_FONTS.symbols.to_vec();
-    if scripts.japanese {
-        system.extend(SYSTEM_FONTS.japanese);
-    }
-    if scripts.hangul {
-        system.extend(SYSTEM_FONTS.hangul);
-    }
-    for file in system {
-        if !fonts.font_data.contains_key(file)
-            && let Some(bytes) = system_font(&folder.join(file))
+    for path in system_fonts(scripts) {
+        let name = path.to_string_lossy().into_owned();
+        if !fonts.font_data.contains_key(&name)
+            && let Some(bytes) = system_font(&path)
         {
-            fonts.font_data.insert(file.into(), Arc::new(FontData::from_static(bytes)));
-            fallbacks.push(file.to_owned());
+            fonts.font_data.insert(name.clone(), Arc::new(FontData::from_static(bytes)));
+            fallbacks.push(name);
         }
     }
     let defaults = fonts

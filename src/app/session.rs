@@ -77,10 +77,16 @@ impl VelaApp {
     }
 
     pub(super) fn toast(&mut self, text: impl Into<String>) {
+        self.toast_with(text, None);
+    }
+
+    /// Say what was done, with a way to take it back.
+    pub(super) fn toast_with(&mut self, text: impl Into<String>, undo: Option<Action>) {
+        let seconds = if undo.is_some() { 8 } else { 4 };
         self.toast = Some(Toast {
             text: text.into(),
-            until: Instant::now() + Duration::from_secs(4),
-            undo: None,
+            until: Instant::now() + Duration::from_secs(seconds),
+            undo,
         });
     }
 

@@ -1,6 +1,8 @@
 //! Everything a click or key can do, applied once the frame is drawn.
 
 use super::*;
+use crate::export::Format;
+use crate::parts::Part;
 use crate::shelf::entries;
 use crate::store::Entry;
 use egui::{Key, Modifiers};
@@ -35,7 +37,16 @@ pub enum Action {
     QueueMove(usize, usize),
     QueueClear,
     Like(Vec<usize>, bool),
-    NewPlaylist(Vec<usize>),
+    /// Songs and the name to suggest.
+    NewPlaylist(Vec<usize>, String),
+    /// One for each folder in this one.
+    PlaylistsFromFolders(String),
+    /// Hide songs everywhere, or let them back in.
+    Hide(Vec<usize>, bool),
+    /// Show parts of the window, or put them away.
+    ShowParts(Vec<Part>, bool),
+    /// Open the list that is playing, at the song that plays.
+    ShowPlaying,
     CreatePlaylist(String, Vec<usize>),
     AddTo(String, Vec<usize>),
     RemoveRows(String, Vec<usize>),
@@ -69,7 +80,7 @@ pub enum Action {
     /// Save all playlists and likes in one file.
     ExportAll,
     /// Songs and the name to suggest for the file.
-    Export(Vec<usize>, String),
+    Export(Vec<usize>, String, Format),
     /// Take songs off the missing list, or put all of those back.
     Skip(Vec<usize>),
     Unskip,
@@ -181,10 +192,14 @@ impl VelaApp {
             }
             Action::QueueClear => self.clear_queue(),
             Action::Like(tracks, like) => self.set_liked(&tracks, like),
-            Action::NewPlaylist(tracks) => {
+            Action::PlaylistsFromFolders(path) => self.playlists_from_folders(&path),
+            Action::Hide(tracks, hide) => self.hide(&tracks, hide),
+            Action::ShowParts(parts, show) => self.show_parts(&parts, show),
+            Action::ShowPlaying => self.show_playing(),
+            Action::NewPlaylist(tracks, name) => {
                 self.dialog = Some(Dialog::Name {
                     title: "New playlist",
-                    text: String::new(),
+                    text: name,
                     key: None,
                     tracks,
                 });
@@ -317,7 +332,7 @@ impl VelaApp {
             Action::ExportAll => self.export_all(),
             Action::Download(tracks) => self.download(&tracks),
             Action::Judge(track, right) => self.judge(track, right),
-            Action::Export(tracks, name) => self.export(&tracks, &name),
+            Action::Export(tracks, name, format) => self.export(&tracks, &name, format),
             Action::Radio(track) => self.ask_radio(track, true, ctx),
             Action::AddOnline(id) => self.add_online(id),
             Action::AddLink => self.add_link(),
@@ -400,7 +415,7 @@ impl VelaApp {
         });
     }
 
-    fn new_entries(&self, tracks: &[usize]) -> Vec<Entry> {
+    pub(super) fn new_entries(&self, tracks: &[usize]) -> Vec<Entry> {
         let now = Some(dates::now());
         tracks
             .iter()
@@ -419,7 +434,7 @@ impl VelaApp {
             return;
         };
         let id = playlist.stored.unwrap_or_else(|| {
-            let copied = entries(&self.library, &playlist);
+            let copied = entries(&self.library, &playlist.name);
             self.store
                 .create(&playlist.name, Some(playlist.name.clone()), copied)
         });
@@ -481,21 +496,17 @@ impl VelaApp {
         self.offer_undo(format!("Deleted {}", playlist.name));
     }
 
-    fn prepare_undo(&mut self) {
+    pub(super) fn prepare_undo(&mut self) {
         self.toast = Some(Toast {
             text: String::new(),
             until: Instant::now(),
-            undo: Some(self.store.clone()),
+            undo: Some(Action::Undo(self.store.clone())),
         });
     }
 
-    fn offer_undo(&mut self, text: String) {
+    pub(super) fn offer_undo(&mut self, text: String) {
         let undo = self.toast.take().and_then(|toast| toast.undo);
-        self.toast = Some(Toast {
-            text,
-            until: Instant::now() + Duration::from_secs(8),
-            undo,
-        });
+        self.toast_with(text, undo);
     }
 
     fn set_mini(&mut self, open: bool, ctx: &egui::Context) {
@@ -560,7 +571,7 @@ impl VelaApp {
             (Key::ArrowLeft, Action::Previous),
             (Key::ArrowUp, Action::Volume(self.settings.volume + 0.05)),
             (Key::ArrowDown, Action::Volume(self.settings.volume - 0.05)),
-            (Key::N, Action::NewPlaylist(Vec::new())),
+            (Key::N, Action::NewPlaylist(Vec::new(), String::new())),
             (Key::M, Action::Mini(self.mini.is_none())),
         ] {
             if command(key) {
@@ -568,8 +579,7 @@ impl VelaApp {
             }
         }
         if command(Key::B) {
-            self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-            self.persist();
+            self.toggle_library();
         }
         for (key, step) in [(Key::Plus, 0.1), (Key::Equals, 0.1), (Key::Minus, -0.1)] {
             if command(key) {
@@ -628,6 +638,7 @@ impl VelaApp {
             (Key::R, Action::Repeat),
             (Key::Q, Action::Panel(SidePanel::Queue)),
             (Key::K, Action::Panel(SidePanel::Lyrics)),
+            (Key::J, Action::ShowPlaying),
             (Key::F, Action::Stage(!self.stage)),
             (Key::B, Action::Milk(MilkAction::Backdrop(None))),
             (Key::D, Action::Milk(MilkAction::Window)),
@@ -674,6 +685,7 @@ pub(super) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl K", "Find anything"),
             ("/ or Ctrl F", "Search"),
+            ("J", "The list that is playing"),
             ("Ctrl 1 to 8", "Home, Liked, Songs, Artists, Albums, Playlists, Sky, Logbook"),
             ("Ctrl ,", "Settings"),
             ("Alt ← / →", "Back or forward"),
@@ -689,7 +701,7 @@ pub(super) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Q", "Queue"),
             ("K", "Lyrics"),
             ("Ctrl M", "Mini player"),
-            ("Ctrl B", "Collapse the sidebar"),
+            ("Ctrl B", "Collapse the library, or bring it back"),
             ("Ctrl + / −", "Zoom"),
         ],
     ),

@@ -135,6 +135,11 @@ impl VelaApp {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(&label).color(palette.secondary));
         });
+        choice(ui, "View", palette, |ui| {
+            if widgets::chip(ui, "Choose what to show", false, palette).clicked() {
+                self.open_view(parts::Spot::Button);
+            }
+        });
         let mut compact = self.settings.compact_rows;
         if widgets::toggle(ui, &mut compact, "Compact song lists", "More rows with smaller covers", palette) {
             self.settings.compact_rows = compact;
@@ -339,6 +344,13 @@ impl VelaApp {
                 let label = format!("Restore {}", widgets::count(hidden, "deleted playlist"));
                 if widgets::button(ui, Some(Icon::History), &label, false, palette).clicked() {
                     self.act(Action::RestoreHidden);
+                }
+            }
+            let out = self.kept_out().len();
+            if out > 0 {
+                let label = format!("Hidden songs ({})", widgets::number(out));
+                if widgets::button(ui, Some(Icon::EyeOff), &label, false, palette).clicked() {
+                    self.act(Action::Open(Page::Hidden));
                 }
             }
             if widgets::button(ui, Some(Icon::Keyboard), "Shortcuts", false, palette).clicked() {

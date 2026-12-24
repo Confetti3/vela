@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::icons::{self, Icon};
+use crate::parts::Part;
 use crate::widgets::{Cell, IconButton};
 use egui::{Key, Sense};
 
@@ -35,17 +36,19 @@ impl VelaApp {
         if wide {
             widgets::text(ui, pos2(mark.right() + 12.0, brand.center().y), "Vela", theme::display(22.0), palette.text, 80.0);
         }
-        for (icon, name, page) in [
-            (Icon::House, "Home", Page::Home),
-            (Icon::Compass, "Discover", Page::Discover),
-            (Icon::Telescope, "Sky", Page::Sky),
-            (Icon::ChartColumn, "Logbook", Page::Logbook),
-            (Icon::ListMusic, "Playlists", Page::Playlists),
-            (Icon::Disc3, "Albums", Page::Albums),
-            (Icon::Music, "Songs", Page::Songs),
+        let shown = |part: Option<Part>, settings: &Settings| part.is_none_or(|part| settings.shows(part));
+        for (icon, name, page, part) in [
+            (Icon::House, "Home", Page::Home, None),
+            (Icon::Compass, "Discover", Page::Discover, Some(Part::Discover)),
+            (Icon::Telescope, "Sky", Page::Sky, Some(Part::Sky)),
+            (Icon::ChartColumn, "Logbook", Page::Logbook, Some(Part::Logbook)),
+            (Icon::ListMusic, "Playlists", Page::Playlists, Some(Part::Playlists)),
+            (Icon::Disc3, "Albums", Page::Albums, Some(Part::Albums)),
+            (Icon::Music, "Songs", Page::Songs, Some(Part::Songs)),
         ] {
             // The search needs the room more in a small window.
-            if matches!(page, Page::Albums | Page::Playlists | Page::Logbook) && bar.width() < 860.0 {
+            let small = matches!(page, Page::Albums | Page::Playlists | Page::Logbook) && bar.width() < 860.0;
+            if small || !shown(part, &self.settings) {
                 continue;
             }
             let mut button = Cell::new(name).icon(icon).filled(self.page == page).active(self.page == page);
@@ -54,7 +57,9 @@ impl VelaApp {
             }
             let width = if wide { button.width(ui) + 12.0 } else { HEIGHT };
             let rect = cell(ui, &mut x, width);
-            if button.show(ui, rect, ("nav", name), palette).clicked() {
+            let button = button.show(ui, rect, ("nav", name), palette);
+            self.part_menu(&button, part);
+            if button.clicked() {
                 self.act(Action::Open(page));
             }
         }
@@ -62,31 +67,39 @@ impl VelaApp {
             (Icon::ChevronLeft, "Back (Alt ←)", Action::Back, !self.back.is_empty()),
             (Icon::ChevronRight, "Forward (Alt →)", Action::Forward, !self.forward.is_empty()),
         ] {
+            if !self.settings.shows(Part::Travel) {
+                break;
+            }
             let rect = cell(ui, &mut x, 42.0);
-            if Cell::new(label).icon(icon).enabled(enabled).show(ui, rect, label, palette).clicked() {
+            let button = Cell::new(label).icon(icon).enabled(enabled).show(ui, rect, label, palette);
+            self.part_menu(&button, Some(Part::Travel));
+            if button.clicked() {
                 self.act(action);
             }
         }
 
         let mut right = bar.right();
-        for (icon, label, action) in [
-            (Icon::Settings, "Settings (Ctrl ,)", Action::Open(Page::Settings)),
-            (Icon::PictureInPicture2, "Mini player (Ctrl M)", Action::Mini(true)),
-            (Icon::Stage, "Stage (F)", Action::Stage(!self.stage)),
-            (Icon::Sparkles, "Find anything (Ctrl K)", Action::Palette),
-            (Icon::Mug, "Support Vela on Ko-fi", Action::Link(preferences::KOFI.into())),
+        for (icon, label, action, part) in [
+            (Icon::Settings, "Settings (Ctrl ,)", Action::Open(Page::Settings), None),
+            (Icon::PictureInPicture2, "Mini player (Ctrl M)", Action::Mini(true), Some(Part::Mini)),
+            (Icon::Stage, "Stage (F)", Action::Stage(!self.stage), Some(Part::Stage)),
+            (Icon::Sparkles, "Find anything (Ctrl K)", Action::Palette, Some(Part::Find)),
+            (Icon::Mug, "Support Vela on Ko-fi", Action::Link(preferences::KOFI.into()), Some(Part::Support)),
         ] {
             // The search needs the room more in a small window.
-            if icon == Icon::Mug && bar.width() < 1000.0 {
+            let small = icon == Icon::Mug && bar.width() < 1000.0;
+            if small || !shown(part, &self.settings) {
                 continue;
             }
             let rect = Rect::from_min_max(pos2(right - HEIGHT, bar.top()), pos2(right, bar.bottom() - 1.0));
             let on = match icon {
-                Icon::Settings => matches!(self.page, Page::Settings | Page::Import | Page::Missing | Page::Milkdrop),
+                Icon::Settings => matches!(self.page, Page::Settings | Page::Import | Page::Missing | Page::Milkdrop | Page::Hidden),
                 Icon::Stage => self.stage,
                 _ => false,
             };
-            if Cell::new(label).icon(icon).active(on).show(ui, rect, label, palette).clicked() {
+            let button = Cell::new(label).icon(icon).active(on).show(ui, rect, label, palette);
+            self.part_menu(&button, part);
+            if button.clicked() {
                 self.act(action);
             }
             right = rect.left();

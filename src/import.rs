@@ -3,7 +3,7 @@
 
 use crate::catalog::Catalog;
 use crate::wanted::Song;
-use crate::{catalog, dates};
+use crate::{catalog, dates, m3u};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::io::Read;
@@ -110,7 +110,9 @@ pub fn read(path: &Path) -> Result<Vec<List>> {
     } else {
         let mut bytes = Vec::new();
         file.take(LARGEST).read_to_end(&mut bytes)?;
-        if name.to_lowercase().ends_with(".json")
+        if m3u::is(path) {
+            vec![m3u::read(path, &bytes)]
+        } else if name.to_lowercase().ends_with(".json")
             && let Some(lists) = from_catalog(path, &bytes)
         {
             lists
@@ -170,7 +172,7 @@ fn parse(name: &str, bytes: &[u8]) -> Result<Vec<List>> {
     } else if name.to_lowercase().ends_with(".csv") {
         from_csv(name, bytes)
     } else {
-        bail!("Vela can read .csv, .json and .zip files")
+        bail!("Vela can read .csv, .json, .m3u, .m3u8 and .zip files")
     }
 }
 
@@ -513,7 +515,7 @@ mod tests {
     fn other_files_say_what_is_wrong() {
         for (name, text, problem) in [
             ("a.csv", "x,y\n1,2\n", "title and an artist"),
-            ("a.txt", "hello", ".csv, .json and .zip"),
+            ("a.txt", "hello", ".csv, .json, .m3u"),
             ("a.json", "[1]", "not a playlist file"),
             ("a.csv", "title,artist\n", "no songs found"),
         ] {

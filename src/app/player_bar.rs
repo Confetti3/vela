@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::icons::Icon;
+use crate::parts::Part;
 use crate::widgets::Cell;
 use egui::Sense;
 
@@ -106,7 +107,11 @@ impl VelaApp {
         let id = ui.scope_id().with("quality");
         let sound = widgets::link(ui, id, pos2(x, y + 22.0), &quality, theme::label(), palette.accent, width);
         let at = sound.rect.right() + 9.0;
-        widgets::caption(ui, pos2(at, y + 22.0), &from, palette.muted, (x + width - at).max(0.0));
+        let id = ui.scope_id().with("origin");
+        let list = widgets::link(ui, id, pos2(at, y + 22.0), &from, theme::label(), palette.muted, (x + width - at).max(0.0));
+        if list.on_hover_text("Show it in its list (J)").clicked() {
+            self.act(Action::ShowPlaying);
+        }
         let choices = self.through_choices();
         egui::Popup::menu(&sound.on_hover_text("Listen through something else")).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -135,7 +140,7 @@ impl VelaApp {
         let end = at.x + width;
         let artists = self.shelf.artists_of[track].clone();
         let credit = &self.library.tracks[track].artists;
-        if artists.len() < shelf::credited(credit).count() && self.missing(track) {
+        if artists.len() < shelf::credited(credit).count() && !self.library.tracks[track].here() {
             let credit = credit.replace(';', ",");
             return widgets::text(ui, at, &credit, theme::regular(size), color, width).width();
         }
@@ -256,38 +261,44 @@ impl VelaApp {
     }
 
     fn draw_output(&mut self, ui: &mut Ui, rect: Rect, palette: &Palette) {
-        let row = rect.height() / 2.0;
-        let width = rect.width() / 4.0;
         let liked = self.current().is_some_and(|track| self.liked.contains(&track));
-        for (index, (icon, label, active)) in [
+        let mut keys = vec![
             (
+                Part::Likes,
                 if liked { Icon::HeartFilled } else { Icon::Heart },
                 if liked { "Remove from Liked Songs (L)" } else { "Add to Liked Songs (L)" },
                 liked,
             ),
-            (Icon::ListMusic, "Queue (Q)", self.settings.panel == SidePanel::Queue),
-            (Icon::MicVocal, "Lyrics (K)", self.settings.panel == SidePanel::Lyrics),
+            (Part::Queue, Icon::ListMusic, "Queue (Q)", self.settings.panel == SidePanel::Queue),
+            (Part::Lyrics, Icon::MicVocal, "Lyrics (K)", self.settings.panel == SidePanel::Lyrics),
             (
+                Part::Output,
                 Icon::Speaker,
                 "Output, equalizer and sleep timer",
                 self.settings.eq.enabled || self.sleep_at.is_some() || self.sleep_after_track,
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ];
+        keys.retain(|(part, ..)| self.settings.shows(*part));
+        if keys.is_empty() {
+            self.draw_volume(ui, rect, palette);
+            return;
+        }
+        let row = rect.height() / 2.0;
+        let width = rect.width() / keys.len() as f32;
+        for (index, (part, icon, label, active)) in keys.into_iter().enumerate() {
             let min = pos2(rect.left() + index as f32 * width, rect.top());
             let key = Rect::from_min_size(min, vec2(width, row));
-            let enabled = index > 0 || self.current().is_some();
+            let enabled = part != Part::Likes || self.current().is_some();
             let button = Cell::new(label)
                 .icon(icon)
                 .active(active)
                 .enabled(enabled)
-                .show(ui, key, ("output", index), palette);
+                .show(ui, key, ("output", part), palette);
+            self.part_menu(&button, Some(part));
             if index > 0 {
                 widgets::vline(ui, key, key.left(), palette);
             }
-            if index == 3 {
+            if part == Part::Output {
                 if button.clicked() {
                     self.devices = Player::devices();
                 }
@@ -295,9 +306,9 @@ impl VelaApp {
                     .width(250.0)
                     .show(|ui| self.output_menu(ui, palette));
             } else if button.clicked() {
-                match (index, self.current()) {
-                    (0, Some(track)) => self.act(Action::Like(vec![track], !liked)),
-                    (1, _) => self.act(Action::Panel(SidePanel::Queue)),
+                match (part, self.current()) {
+                    (Part::Likes, Some(track)) => self.act(Action::Like(vec![track], !liked)),
+                    (Part::Queue, _) => self.act(Action::Panel(SidePanel::Queue)),
                     _ => self.act(Action::Panel(SidePanel::Lyrics)),
                 }
             }

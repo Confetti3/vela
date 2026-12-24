@@ -4,8 +4,10 @@
 mod accounts;
 mod actions;
 mod discover;
+mod folders;
 mod harbour;
 mod home;
+mod kept_out;
 mod landing;
 mod loading;
 mod look;
@@ -16,6 +18,7 @@ mod online;
 mod page;
 mod pages;
 mod palette;
+mod parts;
 mod panels;
 mod playback;
 mod player_bar;
@@ -38,7 +41,7 @@ use crate::affinity::Affinity;
 use crate::analysis::Analyses;
 use crate::artwork::{ArtworkCache, Size};
 use crate::catalog::{Catalog, normalize};
-use crate::index::{Library, TrackRef};
+use crate::index::{KeptOut, Library, TrackRef};
 use crate::lyrics::Lyrics;
 use crate::milkdrop::Choices;
 use crate::player::Player;
@@ -65,7 +68,7 @@ use std::time::{Duration, Instant};
 /// player never covers it.
 const SHORE: egui::Margin = egui::Margin { left: 0, right: 0, top: 0, bottom: 30 };
 
-use loading::{files_of, load_collection, relate, settle, take_places};
+use loading::{files_of, listed, load_collection, relate, settle, take_places};
 pub use actions::Action;
 pub use milk::MilkAction;
 pub use page::Page;
@@ -123,6 +126,13 @@ struct ListState {
     rows_key: u64,
 }
 
+impl ListState {
+    /// All songs in the list's own order.
+    fn untouched(&self) -> bool {
+        self.filter.is_empty() && self.column == Column::Order && !self.descending
+    }
+}
+
 enum LyricsState {
     Idle,
     Loading,
@@ -141,7 +151,7 @@ struct Listening {
 struct Toast {
     text: String,
     until: Instant,
-    undo: Option<PlaylistStore>,
+    undo: Option<Action>,
 }
 
 /// A small dialog over the window.
@@ -162,7 +172,9 @@ pub struct VelaApp {
     shelf: Shelf,
     affinity: Affinity,
     search_index: SearchIndex,
-    durations: Option<std::sync::mpsc::Receiver<(usize, u64)>>,
+    durations: Option<std::sync::mpsc::Receiver<(usize, Result<u64>)>>,
+    /// Since when the lists show songs that were left out.
+    stale_since: Option<Instant>,
     ids: HashMap<String, usize>,
     playlists: Vec<Playlist>,
     store: PlaylistStore,
@@ -196,6 +208,9 @@ pub struct VelaApp {
     results: Vec<usize>,
     search_in: SearchIn,
     focus_search: bool,
+    view: Option<parts::ViewMenu>,
+    /// The open list has to scroll to the song that plays.
+    find_playing: bool,
     /// Where the search box was last drawn.
     search_box: Rect,
     sidebar: sidebar::SidebarState,
@@ -286,11 +301,12 @@ impl VelaApp {
                 library.tracks[*track].video.clone_from(video);
             }
         }
+        for track in settings.hidden.iter().filter_map(|id| ids.get(id)) {
+            library.tracks[*track].kept_out = Some(KeptOut::Hidden);
+        }
         let shelf = Shelf::new(&library);
-        let playlists = {
-            let tube = wanted.tube || settings.through == Through::YouTube;
-            shelf::playlists(&library, &store, &ids, &|track| !track.missing() || tube || !track.video.is_empty())
-        };
+        let tube = wanted.tube || settings.through == Through::YouTube;
+        let playlists = shelf::playlists(&library, &store, &ids, &|track| listed(track, tube));
         let affinity = relate(&library, &shelf, &playlists);
         let mut player = Player::default();
         player.set_volume(settings.volume);
@@ -310,6 +326,7 @@ impl VelaApp {
         let mut app = Self {
             files: files_of(&library),
             durations: Some(library.probe_missing_durations()),
+            stale_since: None,
             search_index: SearchIndex::new(&library),
             artwork: ArtworkCache::new(&library.root.join("_covers"), &paths.covers()),
             analyses: Analyses::new(paths.analyses()),
@@ -344,6 +361,8 @@ impl VelaApp {
             results: Vec::new(),
             search_in: SearchIn::default(),
             focus_search: false,
+            view: None,
+            find_playing: false,
             search_box: Rect::NOTHING,
             sidebar: Default::default(),
             home: Default::default(),
@@ -401,6 +420,7 @@ impl VelaApp {
             Page::Playlist(key) if app.playlist(&key).is_none() => Page::Home,
             Page::Album(key) if app.shelf.find(&key).is_none() => Page::Home,
             Page::Artist(name) if app.shelf.artist(&name).is_none() => Page::Home,
+            Page::Folder(path) if app.shelf.folders.find(&path).is_none() => Page::Home,
             page => page,
         };
         if let Some(selection) = config.initial_selection {
@@ -512,7 +532,17 @@ impl VelaApp {
                 SearchIn::YouTube(_) => self.online.songs.clone(),
             },
             Page::Album(key) => self.album_rows(key),
+            // Those inside it are behind their own folders.
+            Page::Folder(path) => self.shelf.folders.find(path).map(|folder| folder.songs.clone()).unwrap_or_default(),
             page => self.tracks_of(page),
+        }
+    }
+
+    /// What the open page plays as a whole. A folder has more than its list.
+    fn page_songs(&self) -> Vec<usize> {
+        match &self.page {
+            page @ Page::Folder(_) => self.tracks_of(page),
+            _ => self.page_tracks(),
         }
     }
 
@@ -557,11 +587,14 @@ impl VelaApp {
                 .mixes
                 .get(*index)
                 .map_or_else(String::new, |mix| mix.name.clone()),
+            Page::Folder(path) if path.is_empty() => "Folders".into(),
+            Page::Folder(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
             Page::Sky => "Sky".into(),
             Page::Logbook => "Logbook".into(),
             Page::Profile => "Profile".into(),
             Page::Import => "Import".into(),
             Page::Missing => "Missing songs".into(),
+            Page::Hidden => "Hidden songs".into(),
             Page::Milkdrop => "MilkDrop".into(),
             Page::Settings => "Settings".into(),
         }
@@ -692,6 +725,7 @@ impl VelaApp {
         let ctx = ui.ctx().clone();
         self.artwork.poll(&ctx);
         self.update_durations();
+        self.settle_lists(&ctx);
         self.update_harbour(&ctx);
         self.update_discover(&ctx);
         self.update_tints(&ctx);
@@ -722,6 +756,9 @@ impl VelaApp {
                     .frame(egui::Frame::NONE.fill(night.background))
                     .show(ui, |ui| self.draw_stage(ui, &night));
             } else {
+                // Behind everything, for right clicks that hit nothing else.
+                let window = ui.interact(ui.max_rect(), ui.scope_id().with("window"), egui::Sense::CLICK);
+                self.part_menu(&window, None);
                 self.draw_topbar(ui, &palette);
                 self.draw_player_bar(ui, &palette);
                 self.draw_sidebar(ui, &palette);
@@ -733,6 +770,7 @@ impl VelaApp {
                         self.draw_falling(ui, &palette);
                         self.draw_page(ui, &palette);
                     });
+                self.draw_view_menu(&window, &palette);
             }
         }
         if self.mini.is_none() {

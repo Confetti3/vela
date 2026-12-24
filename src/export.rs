@@ -5,6 +5,15 @@ use crate::wanted::{Song, plain};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
+/// What a list can be saved as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// For a spreadsheet, with everything Vela knows.
+    Csv,
+    /// For other players: songs that are files.
+    M3u8,
+}
+
 /// A song in a playlist, when it was added there, and its file.
 pub struct Entry {
     pub song: Song,

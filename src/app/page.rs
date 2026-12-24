@@ -20,12 +20,16 @@ pub enum Page {
     /// An artist from the catalog.
     Person(String),
     Playlist(String),
+    /// A folder by its place in the music folder, or all of them.
+    Folder(String),
     Mix(usize),
     Sky,
     Logbook,
     Profile,
     Import,
     Missing,
+    /// Songs that are kept out of everything else.
+    Hidden,
     Milkdrop,
     Settings,
 }
@@ -40,6 +44,7 @@ impl Page {
                 "release" => Some(Self::Release(name.into())),
                 "person" => Some(Self::Person(name.into())),
                 "playlist" | "own" => Some(Self::Playlist(value.into())),
+                "folder" => Some(Self::Folder(name.into())),
                 "mix" => name.parse().ok().map(Self::Mix),
                 _ => None,
             };
@@ -51,6 +56,7 @@ impl Page {
             "artists" => Some(Self::Artists),
             "albums" => Some(Self::Albums),
             "playlists" => Some(Self::Playlists),
+            "folders" => Some(Self::Folder(String::new())),
             "search" => Some(Self::Search),
             "favorites" | "liked" => Some(Self::Liked),
             "sky" => Some(Self::Sky),
@@ -58,6 +64,7 @@ impl Page {
             "profile" => Some(Self::Profile),
             "import" => Some(Self::Import),
             "missing" => Some(Self::Missing),
+            "hidden" => Some(Self::Hidden),
             "milkdrop" => Some(Self::Milkdrop),
             "settings" => Some(Self::Settings),
             _ => None,
@@ -79,12 +86,14 @@ impl Page {
             Self::Release(id) => format!("release:{id}"),
             Self::Person(id) => format!("person:{id}"),
             Self::Playlist(key) => key.clone(),
+            Self::Folder(path) => format!("folder:{path}"),
             Self::Mix(index) => format!("mix:{index}"),
             Self::Sky => "sky".into(),
             Self::Logbook => "logbook".into(),
             Self::Profile => "profile".into(),
             Self::Import => "import".into(),
             Self::Missing => "missing".into(),
+            Self::Hidden => "hidden".into(),
             Self::Milkdrop => "milkdrop".into(),
             Self::Settings => "settings".into(),
         }

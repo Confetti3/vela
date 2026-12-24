@@ -2,6 +2,7 @@
 //! than credit strings, whole albums, and one list of playlists.
 
 use crate::catalog::normalize;
+use crate::folders::Folders;
 use crate::index::{Library, TrackRef};
 use crate::store::{Entry, PlaylistStore};
 use std::collections::HashMap;
@@ -33,6 +34,7 @@ pub struct Shelf {
     pub albums: Vec<Album>,
     /// Albums with no song here, only known from an import.
     pub far: Vec<Album>,
+    pub folders: Folders,
     far_keys: HashMap<String, usize>,
     pub artists_of: Vec<Vec<usize>>,
     /// Empty for a missing song whose album is not here either.
@@ -64,10 +66,10 @@ impl Shelf {
     }
 
     pub fn new(library: &Library) -> Self {
-        let mut shelf = Self::default();
+        let mut shelf = Self { folders: Folders::new(library), ..Self::default() };
         let mut titles: HashMap<String, usize> = HashMap::new();
         for (index, track) in library.tracks.iter().enumerate() {
-            if track.missing() {
+            if !track.here() {
                 shelf.album_of.push(None);
                 shelf.artists_of.push(Vec::new());
                 continue;
@@ -127,7 +129,8 @@ impl Shelf {
         shelf.titles = titles;
         // Missing songs point at artists and albums that are here, without
         // making new ones or counting as their songs.
-        for (index, track) in library.tracks.iter().enumerate().filter(|(_, track)| track.missing()) {
+        let away = |track: &TrackRef| track.missing() && track.kept_out.is_none();
+        for (index, track) in library.tracks.iter().enumerate().filter(|(_, track)| away(track)) {
             (shelf.album_of[index], shelf.artists_of[index]) = shelf.places(track);
             if let Some(album) = shelf.album_of[index] {
                 shelf.albums[album].rest.push(index);
@@ -196,8 +199,21 @@ pub struct Playlist {
     /// Row to entry in the stored playlist, which can also hold tracks that
     /// are missing from the library right now.
     pub entries: Vec<usize>,
-    /// Songs in it that cannot be shown, because there is nothing to play.
+    /// Songs in it that are not shown: hidden, or nothing to play.
     pub absent: Vec<usize>,
+}
+
+impl Playlist {
+    /// Take in one row, in view or not.
+    fn push(&mut self, row: usize, track: usize, added: Option<i64>, shown: bool) {
+        if shown {
+            self.tracks.push(track);
+            self.added.push(added);
+            self.entries.push(row);
+        } else {
+            self.absent.push(track);
+        }
+    }
 }
 
 /// Imported playlists, with edited copies standing in for their originals.
@@ -217,13 +233,16 @@ pub fn playlists(
                     .iter()
                     .any(|stored| stored.source.as_ref() == Some(&imported.name))
         })
-        .map(|imported| Playlist {
-            key: format!("playlist:{}", imported.name),
-            name: imported.name.clone(),
-            tracks: imported.tracks.clone(),
-            added: imported.added.clone(),
-            entries: (0..imported.tracks.len()).collect(),
-            ..Playlist::default()
+        .map(|imported| {
+            let mut playlist = Playlist {
+                key: format!("playlist:{}", imported.name),
+                name: imported.name.clone(),
+                ..Playlist::default()
+            };
+            for (row, (track, added)) in imported.tracks.iter().zip(&imported.added).enumerate() {
+                playlist.push(row, *track, *added, shown(&library.tracks[*track]));
+            }
+            playlist
         })
         .collect();
     for stored in &store.playlists {
@@ -240,15 +259,8 @@ pub fn playlists(
             ..Playlist::default()
         };
         for (row, entry) in stored.entries.iter().enumerate() {
-            let Some(track) = ids.get(&entry.track) else {
-                continue;
-            };
-            if !shown(&library.tracks[*track]) {
-                playlist.absent.push(*track);
-            } else {
-                playlist.tracks.push(*track);
-                playlist.added.push(entry.at);
-                playlist.entries.push(row);
+            if let Some(track) = ids.get(&entry.track) {
+                playlist.push(row, *track, entry.at, shown(&library.tracks[*track]));
             }
         }
         out.push(playlist);
@@ -257,12 +269,13 @@ pub fn playlists(
     out
 }
 
-/// Entries for storing an imported playlist when it is first edited.
-pub fn entries(library: &Library, playlist: &Playlist) -> Vec<Entry> {
-    playlist
-        .tracks
-        .iter()
-        .zip(&playlist.added)
+/// Entries for storing an imported playlist when it is first edited, with the
+/// songs that are not shown right now.
+pub fn entries(library: &Library, name: &str) -> Vec<Entry> {
+    let imported = library.playlists.iter().find(|playlist| playlist.name == name);
+    imported
+        .into_iter()
+        .flat_map(|playlist| playlist.tracks.iter().zip(&playlist.added))
         .map(|(track, at)| Entry {
             track: library.tracks[*track].id.clone(),
             at: *at,
@@ -333,7 +346,7 @@ mod tests {
         let mut store = PlaylistStore::default();
         let before = playlists(&library, &store, &ids, &|_| true);
         assert_eq!((before.len(), before[0].stored), (1, None));
-        let mut copied = entries(&library, &before[0]);
+        let mut copied = entries(&library, &before[0].name);
         copied.insert(1, Entry { track: "gone".into(), at: None });
         let id = store.create("P", Some("P".into()), copied);
         let after = playlists(&library, &store, &ids, &|_| true);

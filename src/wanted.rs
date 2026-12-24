@@ -30,6 +30,9 @@ pub struct Song {
     /// details renewed or forgotten within 30 days.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<i64>,
+    /// The file a playlist names, for as long as that is being imported.
+    #[serde(skip)]
+    pub file: PathBuf,
 }
 
 impl Song {
@@ -143,11 +146,12 @@ pub enum Found {
 /// Seconds two copies of one recording may differ by.
 const SLACK: u64 = 8;
 
-/// Finds songs in the library: by Spotify ID where the export left one, or
-/// else by title, artist and length together.
+/// Finds songs in the library: by Spotify ID or file where the export left
+/// one, or else by title, artist and length together.
 #[derive(Default)]
 pub struct Matcher {
     by_id: HashMap<String, usize>,
+    by_file: HashMap<PathBuf, usize>,
     by_title: HashMap<String, Vec<(usize, String, u64)>>,
 }
 
@@ -158,6 +162,7 @@ impl Matcher {
             if !track.track_id.is_empty() {
                 matcher.by_id.insert(track.track_id.clone(), index);
             }
+            matcher.by_file.insert(track.path.clone(), index);
             // Bought files are often called "01 - Artist - Title".
             let bare = track
                 .title
@@ -187,6 +192,9 @@ impl Matcher {
 
     pub fn find(&self, song: &Song) -> Found {
         if let Some(index) = self.by_id.get(&song.id).filter(|_| !song.id.is_empty()) {
+            return Found::Owned(*index);
+        }
+        if let Some(index) = self.by_file.get(&song.file) {
             return Found::Owned(*index);
         }
         let apart = |seconds: u64| {

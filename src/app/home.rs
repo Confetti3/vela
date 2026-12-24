@@ -1,10 +1,11 @@
 //! Home: the voyage under today's sky, four blocks for the things only Vela
 //! does, then rows made from the library itself.
 
-use super::pages::Card;
+use super::pages::{Card, SECTION, SECTION_GAP};
 use super::voyage::Voyage;
 use super::*;
 use crate::icons::{self, Icon};
+use crate::parts::Part;
 use crate::pixel;
 use egui::{ScrollArea, Sense};
 
@@ -48,6 +49,7 @@ impl HomeData {
             Page::Playlist(key) => app.playlist(key).is_some(),
             Page::Album(key) => app.shelf.album(key).is_some(),
             Page::Artist(name) => app.shelf.artist(name).is_some(),
+            Page::Folder(path) => app.shelf.folders.find(path).is_some(),
             _ => false,
         };
         let pins = app.settings.pins.iter().chain(opened.iter().map(|(key, _)| *key));
@@ -181,31 +183,67 @@ impl VelaApp {
             .content_margin(SHORE)
             .auto_shrink(false)
             .show(ui, |ui| {
-                self.draw_harbour(ui, palette);
+                let top = ui.cursor().top();
+                if self.settings.shows(Part::Sea) {
+                    self.draw_harbour(ui, palette);
+                }
                 self.draw_blocks(ui, palette);
-                self.draw_tiles(ui, palette);
-
-                let mixes: Vec<Card> = (0..self.home.mixes.len())
-                    .map(|index| Card {
+                if self.settings.shows(Part::Recent) {
+                    self.draw_tiles(ui, palette);
+                }
+                self.home_section(ui, Part::Mixes, |app, ui| {
+                    let mix = |(index, mix): (usize, &Mix)| Card {
                         page: Page::Mix(index),
-                        title: self.home.mixes[index].name.clone(),
-                        detail: self.home.mixes[index].detail.clone(),
+                        title: mix.name.clone(),
+                        detail: mix.detail.clone(),
                         covers: Vec::new(),
                         round: false,
-                    })
-                    .collect();
-                self.draw_shelf(ui, "Today's currents", None, mixes, palette);
-                let recent = self.home.recent.clone();
-                self.draw_song_shelf(ui, "Played lately", &recent, palette);
-                let albums: Vec<Card> = self.home.albums.iter().map(|a| self.album_card(*a)).collect();
-                self.draw_shelf(ui, "New in your library", Some(Page::Albums), albums, palette);
-                let lost = self.home.lost.clone();
-                self.draw_song_shelf(ui, "Lost at sea: liked, not played lately", &lost, palette);
-                let artists: Vec<Card> = self.home.artists.iter().map(|a| self.artist_card(*a)).collect();
-                self.draw_shelf(ui, "Your artists", Some(Page::Artists), artists, palette);
+                    };
+                    let mixes = app.home.mixes.iter().enumerate().map(mix).collect();
+                    app.draw_shelf(ui, "Today's currents", None, mixes, palette);
+                });
+                self.home_section(ui, Part::Lately, |app, ui| {
+                    app.draw_song_shelf(ui, "Played lately", &app.home.recent.clone(), palette);
+                });
+                self.home_section(ui, Part::Fresh, |app, ui| {
+                    let albums = app.home.albums.iter().map(|album| app.album_card(*album)).collect();
+                    app.draw_shelf(ui, "New in your library", Some(Page::Albums), albums, palette);
+                });
+                self.home_section(ui, Part::Lost, |app, ui| {
+                    app.draw_song_shelf(ui, "Lost at sea: liked, not played lately", &app.home.lost.clone(), palette);
+                });
+                self.home_section(ui, Part::Artists, |app, ui| {
+                    let artists = app.home.artists.iter().map(|artist| app.artist_card(*artist)).collect();
+                    app.draw_shelf(ui, "Your artists", Some(Page::Artists), artists, palette);
+                });
+                if ui.cursor().top() == top {
+                    ui.add_space(60.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("Home is empty.").color(palette.muted));
+                        ui.add_space(14.0);
+                        if widgets::button(ui, Some(Icon::LayoutGrid), "Choose what to show", false, palette).clicked() {
+                            self.open_view(parts::Spot::Button);
+                        }
+                    });
+                }
                 ui.add_space(36.0);
             });
         self.drifts.hang = Some(page.state.clamped_offset().y);
+    }
+
+    /// A titled part of Home. A right click on its heading hides it.
+    fn home_section(&mut self, ui: &mut Ui, part: Part, draw: impl FnOnce(&mut Self, &mut Ui)) {
+        if !self.settings.shows(part) {
+            return;
+        }
+        // Under what is drawn next, so the heading's own button still works.
+        let top = ui.cursor().min;
+        let heading = Rect::from_min_size(top + vec2(0.0, SECTION_GAP), vec2(ui.available_width(), SECTION));
+        let heading = ui.interact(heading, ui.scope_id().with(part), Sense::CLICK);
+        draw(self, ui);
+        if ui.cursor().top() > top.y {
+            self.part_menu(&heading, Some(part));
+        }
     }
 
     /// The sea under the current sky. The boat is as far across as the song.
@@ -222,7 +260,8 @@ impl VelaApp {
         let visual = self.paint_scene(ui, rect, palette);
         self.listen(ui, Duration::from_millis(50));
         if !visual {
-            self.touch_sea(ui, rect);
+            let sea = self.touch_sea(ui, rect);
+            self.part_menu(&sea, Some(Part::Sea));
         }
         let edge = rect.with_min_y(rect.bottom() - 1.0);
         let grip = widgets::grip(ui, edge, "sea-edge", "Height of the sea", palette);
@@ -276,9 +315,12 @@ impl VelaApp {
     /// Drift, the Sky, the Logbook and Liked Songs as blocks of colour.
     fn draw_blocks(&mut self, ui: &mut Ui, palette: &Palette) {
         let across = ui.available_width();
-        let columns = if across > 900.0 { 4 } else { 2 };
+        let mut blocks = vec![Part::Drift, Part::Sky, Part::Logbook, Part::Likes];
+        blocks.retain(|part| self.settings.shows(*part));
+        // Four go in two rows when there is no room for one.
+        let columns = if blocks.len() == 4 && across <= 900.0 { 2 } else { blocks.len().max(1) };
         let height = 168.0;
-        let rows = 4 / columns;
+        let rows = blocks.len().div_ceil(columns);
         let (body, _) =
             ui.allocate_exact_size(vec2(across, rows as f32 * height), Sense::hover());
         let width = across / columns as f32;
@@ -288,28 +330,26 @@ impl VelaApp {
             days => format!("{days} of the last 7 days"),
         };
         let liked = widgets::count(self.liked_rows.len(), "song");
-        for (index, (name, line, fill, ink)) in [
-            ("Drift", "Set sail, no list needed", palette.accent, palette.accent_text),
-            ("Sky", "Your artists as stars", Color32::from_rgb(17, 21, 43), CREAM),
-            ("Logbook", logged.as_str(), palette.surface, palette.text),
-            ("Liked", liked.as_str(), palette.ramp[4], CREAM),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, part) in blocks.into_iter().enumerate() {
+            let (name, line, fill, ink, page) = match part {
+                Part::Drift => ("Drift", "Set sail, no list needed", palette.accent, palette.accent_text, None),
+                Part::Sky => ("Sky", "Your artists as stars", Color32::from_rgb(17, 21, 43), CREAM, Some(Page::Sky)),
+                Part::Logbook => ("Logbook", logged.as_str(), palette.surface, palette.text, Some(Page::Logbook)),
+                _ => ("Liked", liked.as_str(), palette.ramp[4], CREAM, Some(Page::Liked)),
+            };
             let min = pos2(
                 body.left() + (index % columns) as f32 * width,
                 body.top() + (index / columns) as f32 * height,
             );
             let cell = Rect::from_min_size(min, vec2(width - 1.0, height - 1.0));
-            let response = ui.interact(cell, ui.scope_id().with(("block", index)), Sense::click());
+            let response = ui.interact(cell, ui.scope_id().with(("block", part)), Sense::click());
             widgets::describe(&response, egui::Role::Button, name);
             let lit = response.hovered() || response.has_focus();
             ui.painter().rect_filled(cell, 0.0, fill);
-            match index {
-                0 => self.paint_drift_block(ui, cell, palette),
-                1 => self.paint_sky_block(ui, cell, palette),
-                2 => self.paint_log_block(ui, cell, palette),
+            match part {
+                Part::Drift => self.paint_drift_block(ui, cell, palette),
+                Part::Sky => self.paint_sky_block(ui, cell, palette),
+                Part::Logbook => self.paint_log_block(ui, cell, palette),
                 _ => paint_heart_block(ui, cell, palette),
             }
             for (y, words, font) in [
@@ -327,20 +367,24 @@ impl VelaApp {
             if lit {
                 pixel::handles(ui, cell.shrink(5.0), ink);
             }
-            let page = [Page::Home, Page::Sky, Page::Logbook, Page::Liked][index].clone();
-            if index == 3 {
-                egui::Popup::context_menu(&response).show(|ui| self.page_menu(ui, &page, palette));
+            if part == Part::Likes {
+                egui::Popup::context_menu(&response).show(|ui| {
+                    self.page_menu(ui, &Page::Liked, palette);
+                    self.hide_item(ui, part, palette);
+                });
+            } else {
+                self.part_menu(&response, Some(part));
             }
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                if index == 0 {
+                if let Some(page) = page {
+                    self.act(Action::Open(page));
+                } else {
                     let from = if self.home.recent.is_empty() { &self.liked_rows } else { &self.home.recent };
                     let mut seeds: Vec<usize> = from.iter().take(12).copied().collect();
                     if seeds.is_empty() && !self.files.is_empty() {
                         seeds.push(self.files[seed() as usize % self.files.len()]);
                     }
                     self.act(Action::DriftFrom(seeds));
-                } else {
-                    self.act(Action::Open(page));
                 }
             }
         }

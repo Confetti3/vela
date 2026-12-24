@@ -3,6 +3,7 @@
 use super::sidebar::DraggedTracks;
 use super::*;
 use crate::icons::{self, Icon};
+use crate::parts::Part;
 use crate::widgets::IconButton;
 use egui::{Align2, Key, Modifiers, Sense, Stroke};
 use std::hash::{Hash, Hasher};
@@ -15,24 +16,32 @@ struct Columns {
     title_width: f32,
     album: Option<(f32, f32)>,
     added: Option<(f32, f32)>,
-    heart: f32,
-    time: f32,
+    heart: Option<f32>,
+    time: Option<f32>,
     more: f32,
 }
 
 impl Columns {
-    fn new(rect: Rect, dated: bool, albums: bool, share: f32) -> Self {
+    fn new(rect: Rect, dated: bool, albums: bool, settings: &Settings) -> Self {
         let width = rect.width();
         let more = rect.right() - 26.0;
-        let time = more - 26.0;
-        let heart = time - 66.0;
+        let mut right = more - 26.0;
+        let mut take = |part, width: f32| {
+            let at = right;
+            settings.shows(part).then(|| {
+                right -= width;
+                at
+            })
+        };
+        let time = take(Part::Time, 66.0);
+        let heart = take(Part::Likes, 26.0);
         let title = rect.left() + 56.0;
-        let space = heart - 26.0 - title;
-        let show_album = albums && width > 600.0;
-        let show_added = dated && width > 800.0;
+        let space = right - title;
+        let show_album = albums && width > 600.0 && settings.shows(Part::Album);
+        let show_added = dated && width > 800.0 && settings.shows(Part::Added);
         let added_width = if show_added { 130.0 } else { 0.0 };
         let album_width = if show_album {
-            (space - added_width) * share
+            (space - added_width) * settings.album_share
         } else {
             0.0
         };
@@ -75,12 +84,6 @@ impl VelaApp {
 
     /// Recompute the visible order only when something it depends on moved.
     fn update_rows(&mut self, base: &[usize], dates: &[Option<i64>]) {
-        if self.list.page.as_ref() != Some(&self.page) {
-            self.list = ListState {
-                page: Some(self.page.clone()),
-                ..ListState::default()
-            };
-        }
         let list = &self.list;
         let mut hasher = std::hash::DefaultHasher::new();
         (base, &list.filter, list.column as u8, list.descending).hash(&mut hasher);
@@ -147,9 +150,10 @@ impl VelaApp {
         let (header, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
         let header = Rect::from_x_y_ranges(area.x_range(), header.y_range());
-        let columns = Columns::new(header, dated, !on_album, self.settings.album_share);
+        let columns = Columns::new(header, dated, !on_album, &self.settings);
         self.draw_header(ui, header, &columns, palette);
 
+        let find = std::mem::take(&mut self.find_playing);
         let count = self.list.rows.len();
         let (body, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), count as f32 * row_height + 28.0),
@@ -159,6 +163,7 @@ impl VelaApp {
             let text = if self.list.filter.is_empty() {
                 match &self.page {
                     Page::Missing => "Nothing is missing",
+                    Page::Hidden => "Nothing is hidden",
                     Page::Playlist(key) if self.playlist(key).is_some_and(|list| !list.absent.is_empty()) => {
                         "None of these songs has a file yet. Settings lists them"
                     }
@@ -183,12 +188,18 @@ impl VelaApp {
         let last = (((clip.bottom() - body.top()) / row_height).ceil().max(0.0) as usize).min(count);
         let current_row = self.playing_row(base);
         let now = dates::now();
-        for shown in first..last {
-            let row = self.list.rows[shown];
-            let rect = Rect::from_min_size(
+        let place = |shown: usize| {
+            Rect::from_min_size(
                 pos2(area.left(), body.top() + shown as f32 * row_height),
                 vec2(area.width(), row_height),
-            );
+            )
+        };
+        if find && let Some(shown) = self.list.rows.iter().position(|row| current_row == Some(*row)) {
+            ui.scroll_to_rect(place(shown), Some(egui::Align::Center));
+        }
+        for shown in first..last {
+            let row = self.list.rows[shown];
+            let rect = place(shown);
             let date = dates.get(row).copied().flatten().map(|at| dates::relative(at, now));
             self.draw_row(ui, rect, base, shown, row, current_row == Some(row), date, &columns, palette);
         }
@@ -207,7 +218,9 @@ impl VelaApp {
 
     fn draw_header(&mut self, ui: &Ui, rect: Rect, columns: &Columns, palette: &Palette) {
         let y = rect.center().y;
-        let heading = |app: &mut Self, column: Column, x: f32, label: &str, centered: bool| {
+        // A right click anywhere along the top chooses the columns.
+        let mut all = ui.interact(rect, ui.scope_id().with("columns"), Sense::CLICK);
+        let mut heading = |app: &mut Self, column: Column, x: f32, label: &str, centered: bool| {
             let on = app.list.column == column
                 && (column != Column::Order || app.list.descending);
             let color = if on { palette.accent } else { palette.muted };
@@ -230,6 +243,7 @@ impl VelaApp {
                 let arrow = if app.list.descending { Icon::ChevronDown } else { Icon::ChevronUp };
                 icons::paint(ui, arrow, pos2(left + size.x + 11.0, y), 12.0, color);
             }
+            all |= response.clone();
             if response.clicked() {
                 // Third click returns to the list's own order.
                 if app.list.column != column {
@@ -263,7 +277,12 @@ impl VelaApp {
         if let Some((x, _)) = columns.added {
             heading(self, Column::Added, x, "Added", false);
         }
-        heading(self, Column::Time, columns.time - 16.0, "Time", true);
+        if let Some(x) = columns.time {
+            heading(self, Column::Time, x - 16.0, "Time", true);
+        }
+        if all.secondary_clicked() {
+            self.open_view(parts::Spot::Columns);
+        }
         widgets::hline(ui, rect, rect.bottom() - 1.0, palette);
     }
 
@@ -319,7 +338,7 @@ impl VelaApp {
     /// Play a row with everything shown after and before it as the queue.
     fn play_row(&mut self, base: &[usize], row: usize) {
         if !self.playable(base[row]) {
-            self.explain_missing(base[row]);
+            self.explain_absent(base[row]);
             return;
         }
         let at = self.list.rows.iter().position(|r| *r == row).unwrap_or(0);
@@ -428,7 +447,7 @@ impl VelaApp {
         // Cover, title and artists.
         let art_size = rect.height() - 1.0;
         let mut x = columns.title;
-        if !matches!(self.page, Page::Album(_)) {
+        if !matches!(self.page, Page::Album(_)) && self.settings.shows(Part::Covers) {
             let art = Rect::from_min_size(pos2(x, rect.top()), vec2(art_size, art_size));
             self.paint_cover(ui, art, &track.album_id);
             if ghost {
@@ -475,25 +494,22 @@ impl VelaApp {
         }
 
         let liked = self.liked.contains(&index);
-        if liked || hovered {
+        if let Some(x) = columns.heart.filter(|_| liked || hovered) {
             let heart = IconButton::new(
                 if liked { Icon::HeartFilled } else { Icon::Heart },
                 if liked { "Remove from Liked Songs" } else { "Add to Liked Songs" },
             )
             .size(18.0)
             .color(if liked { palette.accent } else { palette.secondary })
-            .show_at(ui, pos2(columns.heart, y), ("heart", row), palette);
+            .show_at(ui, pos2(x, y), ("heart", row), palette);
             if heart.clicked() {
                 self.act(Action::Like(vec![index], !liked));
             }
         }
-        ui.painter().text(
-            pos2(columns.time, y),
-            Align2::RIGHT_CENTER,
-            widgets::format_time(track.duration_seconds),
-            theme::label(),
-            palette.muted,
-        );
+        if let Some(x) = columns.time {
+            let time = widgets::format_time(track.duration_seconds);
+            ui.painter().text(pos2(x, y), Align2::RIGHT_CENTER, time, theme::label(), palette.muted);
+        }
         let targets = if selected { self.selected_rows() } else { vec![row] };
         let tracks: Vec<usize> = targets.iter().map(|row| base[*row]).collect();
         let key = match &self.page {
@@ -529,8 +545,8 @@ impl VelaApp {
             response.dnd_set_drag_payload(DraggedTracks {
                 tracks: tracks.clone(),
                 rows: key.clone().map(|key| (key, targets.clone())),
+                label,
             });
-            ui.data_mut(|data| data.insert_temp(egui::Id::unique("vela-drag-label"), label));
         }
         if response.dragged() {
             self.draw_drag_label(ui, palette);
@@ -545,10 +561,10 @@ impl VelaApp {
         let Some(pointer) = ui.ctx().pointer_latest_pos() else {
             return;
         };
-        let label: String = ui
-            .data(|data| data.get_temp(egui::Id::unique("vela-drag-label")))
-            .unwrap_or_default();
-        let galley = widgets::galley(ui, &label, theme::medium(13.5), palette.accent_text, 240.0);
+        let Some(dragged) = egui::DragAndDrop::payload::<DraggedTracks>(ui.ctx()) else {
+            return;
+        };
+        let galley = widgets::galley(ui, &dragged.label, theme::medium(13.5), palette.accent_text, 240.0);
         let rect = Rect::from_min_size(pointer + vec2(14.0, 8.0), galley.size() + vec2(20.0, 10.0));
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
@@ -560,10 +576,7 @@ impl VelaApp {
 
     /// Reordering works only while the list shows its own order.
     fn drop_on_row(&mut self, ui: &Ui, rect: Rect, shown: usize, row: usize, key: Option<String>, palette: &Palette) {
-        let ordered = self.list.column == Column::Order
-            && !self.list.descending
-            && self.list.filter.is_empty();
-        let Some(key) = key.filter(|_| ordered) else {
+        let Some(key) = key.filter(|_| self.list.untouched()) else {
             return;
         };
         let Some(dragged) = egui::DragAndDrop::payload::<DraggedTracks>(ui.ctx()) else {

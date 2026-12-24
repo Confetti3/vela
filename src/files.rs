@@ -115,7 +115,7 @@ pub(crate) fn tags(path: &Path) -> Option<Tags> {
 }
 
 /// What a file says it is: its tags, or else its folders and name.
-fn describe(path: &Path) -> Option<TrackRef> {
+pub(crate) fn describe(path: &Path) -> Option<TrackRef> {
     let (title, artists, album) = metadata_from_path(path);
     let tags = tags(path)?;
     Some(TrackRef {
@@ -150,7 +150,7 @@ pub fn in_folder(folder: &Path, cancel: &AtomicBool, tell: &dyn Fn(&str)) -> Res
 
 /// A path as other programs write it, such as the `file://localhost/D:/A%20B`
 /// of an iTunes library.
-fn plain_path(text: &str) -> PathBuf {
+pub(crate) fn plain_path(text: &str) -> PathBuf {
     let text = text.trim().trim_matches('"');
     let Some(address) = text.strip_prefix("file://") else {
         return PathBuf::from(text);
@@ -239,7 +239,7 @@ pub fn pair(songs: &[Song], files: &[TrackRef], gone: usize) -> Haul {
 
 /// Length in seconds, 0 when the file does not tell.
 pub fn length(path: &Path) -> u64 {
-    crate::player::probe_duration(path).unwrap_or(0)
+    crate::player::length(path).unwrap_or(0)
 }
 
 /// Check a file chosen by hand: it has to be one Vela can play.

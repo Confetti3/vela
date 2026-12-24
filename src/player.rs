@@ -5,6 +5,7 @@
 use crate::eq::{EqSettings, Equalizer};
 use anyhow::{Context, Result};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::decoder::DecoderError;
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, OutputStream, OutputStreamBuilder, SampleRate, Sink, Source};
 use std::collections::VecDeque;
@@ -227,12 +228,15 @@ pub(crate) fn open_decoder(path: &Path) -> Result<Decoder<Input>> {
         .with_context(|| format!("could not decode {}", path.display()))
 }
 
-/// Probe only missing catalog times, without opening an audio output device.
-pub(crate) fn probe_duration(path: &Path) -> Option<u64> {
-    open_decoder(path)
-        .ok()?
-        .total_duration()
-        .map(|time| time.as_secs().max(1))
+/// Seconds a file lasts, or 0 when it does not say. Opens no output device.
+pub(crate) fn length(path: &Path) -> Result<u64> {
+    Ok(open_decoder(path)?.total_duration().map_or(0, |time| time.as_secs().max(1)))
+}
+
+/// The file is there and holds no music Vela can read, as opposed to a drive
+/// or an output that is gone.
+pub(crate) fn unreadable(error: &anyhow::Error) -> bool {
+    error.is::<DecoderError>()
 }
 
 struct Deck {
@@ -363,16 +367,12 @@ impl Player {
     }
 
     /// Open the next file early so the change of track has no audible gap.
-    pub fn prepare(&mut self, path: &Path) {
+    pub fn prepare(&mut self, path: &Path) -> Result<()> {
         if self.prepared.as_ref().is_none_or(|(ready, _)| ready != path) {
-            self.prepared = open_decoder(path)
-                .ok()
-                .map(|decoder| (path.to_path_buf(), decoder));
+            self.prepared = None;
+            self.prepared = Some((path.to_path_buf(), open_decoder(path)?));
         }
-    }
-
-    pub fn is_prepared(&self, path: &Path) -> bool {
-        self.prepared.as_ref().is_some_and(|(ready, _)| ready == path)
+        Ok(())
     }
 
     pub fn set_gain(&self, gain: f32) {

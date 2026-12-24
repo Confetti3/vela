@@ -1,7 +1,9 @@
 //! Song-list pages with their headers, the cover grids, and search. A page is
 //! ruled edge to edge into cells; nothing floats.
 
+use super::sidebar::DraggedTracks;
 use super::*;
+use crate::export::Format;
 use crate::icons::{self, Icon};
 use crate::pixel;
 use crate::widgets::Cell;
@@ -20,6 +22,13 @@ struct Hero {
     covers: Vec<String>,
     round: bool,
 }
+
+/// The space above a section, and the height of its heading.
+pub(super) const SECTION_GAP: f32 = 34.0;
+pub(super) const SECTION: f32 = 50.0;
+
+/// A button of a ruled strip: icon, name, what it does.
+type Button = (Icon, &'static str, &'static str, Action);
 
 /// A clickable card with a cover.
 #[derive(Clone)]
@@ -40,6 +49,10 @@ pub(super) fn playlist_detail(playlist: &Playlist) -> String {
 impl VelaApp {
     pub(super) fn draw_page(&mut self, ui: &mut Ui, palette: &Palette) {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        // Another page starts without the last one's filter and order.
+        if self.list.page.as_ref() != Some(&self.page) {
+            self.list = ListState { page: Some(self.page.clone()), ..ListState::default() };
+        }
         match self.page.clone() {
             Page::Home => self.draw_home(ui, palette),
             Page::Discover => self.draw_discover(ui, palette),
@@ -57,10 +70,7 @@ impl VelaApp {
     }
 
     fn hero(&self, page: &Page) -> Hero {
-        let tracks = match page {
-            Page::Album(key) => self.album_rows(key),
-            _ => self.tracks_of(page),
-        };
+        let tracks = self.page_songs();
         let seconds: u64 = tracks
             .iter()
             .map(|track| self.library.tracks[*track].duration_seconds)
@@ -81,6 +91,20 @@ impl VelaApp {
                 title,
                 detail: total,
                 covers: Vec::new(),
+                round: false,
+            },
+            Page::Hidden => Hero {
+                kind: "Settings",
+                title,
+                detail: self.kept_out_detail(&tracks),
+                covers: Vec::new(),
+                round: false,
+            },
+            Page::Folder(path) => Hero {
+                kind: "Folder",
+                title,
+                detail: format!("{}  ·  {total}", folders::place(path)),
+                covers: self.covers_of(&tracks),
                 round: false,
             },
             Page::Artist(name) => {
@@ -163,6 +187,12 @@ impl VelaApp {
                     self.draw_release_rest(ui, id, palette);
                     return;
                 }
+                if let Page::Folder(path) = page {
+                    self.draw_folders(ui, path, palette);
+                    if base.is_empty() {
+                        return;
+                    }
+                }
                 self.draw_table(ui, &base, palette);
                 if let Page::Album(key) = page {
                     self.draw_album_rest(ui, key, palette);
@@ -189,7 +219,7 @@ impl VelaApp {
         let height = if wide { 224.0 } else { 128.0 };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let ramp = match page {
-            Page::Liked | Page::Songs | Page::Missing => palette.ramp,
+            Page::Liked | Page::Songs | Page::Missing | Page::Hidden => palette.ramp,
             _ => theme::ramp_from(self.page_tint),
         };
         let art = Rect::from_min_size(rect.min, vec2(height, height - 1.0));
@@ -199,9 +229,10 @@ impl VelaApp {
         }
         match page {
             Page::Liked => self.paint_liked_cover(ui, art, palette),
-            Page::Missing => {
+            Page::Missing | Page::Hidden => {
+                let icon = if *page == Page::Hidden { Icon::EyeOff } else { Icon::ShoppingCart };
                 ui.painter().rect_filled(art, 0.0, palette.accent);
-                icons::paint(ui, Icon::ShoppingCart, art.center(), (height * 0.5 / 12.0).floor() * 12.0, palette.accent_text);
+                icons::paint(ui, icon, art.center(), (height * 0.5 / 12.0).floor() * 12.0, palette.accent_text);
             }
             Page::Mix(index) => self.paint_mix(ui, art, *index, palette),
             _ => {
@@ -235,17 +266,35 @@ impl VelaApp {
         plate(ui, pos2(x, rect.bottom() - inset), &hero.detail.to_uppercase(), theme::label(), palette.secondary, width, palette);
     }
 
-    /// Play, shuffle, Drift, more and the filter as one ruled strip.
+    /// What can be done with the page, and the filter, as one ruled strip.
     fn draw_page_actions(&mut self, ui: &mut Ui, page: &Page, base: &[usize], palette: &Palette) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ACTIONS), Sense::hover());
+        let songs = self.shown_songs(base);
+        let ready = !songs.is_empty();
+        let x = match page {
+            Page::Missing => self.draw_strip(ui, rect, self.missing_actions(&songs), ready, palette),
+            Page::Hidden => {
+                let back = Action::Hide(songs, false);
+                self.draw_strip(ui, rect, vec![(Icon::History, "Show again", "Let these songs back in", back)], ready, palette)
+            }
+            _ => self.draw_play_actions(ui, rect, page, &songs, palette),
+        };
+        let width = (rect.right() - x).min(300.0);
+        if width > 110.0 {
+            let filter = Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.right_bottom() - vec2(0.0, 1.0));
+            widgets::vline(ui, rect, filter.left() - 1.0, palette);
+            self.draw_filter(ui, filter, palette);
+        }
+        widgets::hline(ui, rect, rect.bottom() - 1.0, palette);
+    }
+
+    /// Play, shuffle, Drift and more. Returns where they end.
+    fn draw_play_actions(&mut self, ui: &mut Ui, rect: Rect, page: &Page, songs: &[usize], palette: &Palette) -> f32 {
         let here = self.origin.key == page.key() && !self.queue.is_empty();
         let playing = here && self.player.is_playing();
-        let ready = !base.is_empty();
+        let ready = !songs.is_empty();
         let roomy = rect.width() > 620.0;
         let mut x = rect.left();
-        if *page == Page::Missing {
-            x = self.draw_missing_actions(ui, rect, base, palette);
-        }
         let play = if playing { "Pause" } else { "Play" };
         for (index, icon, name, label) in [
             (0, if playing { Icon::PauseFilled } else { Icon::PlayFilled }, play, play),
@@ -253,7 +302,7 @@ impl VelaApp {
             (2, Icon::Sailboat, "Drift", "Drift: endless songs like these"),
             (3, Icon::Ellipsis, "", "More"),
         ] {
-            if (index == 3 && *page == Page::Songs) || *page == Page::Missing {
+            if index == 3 && *page == Page::Songs {
                 continue;
             }
             let mut cell = Cell::new(label).icon(icon).filled(index == 0 && ready).enabled(ready || index == 3);
@@ -268,38 +317,41 @@ impl VelaApp {
             if index == 3 {
                 egui::Popup::menu(&button).show(|ui| self.page_menu(ui, page, palette));
             } else if button.clicked() {
-                self.page_action(index, page, base, here);
+                self.page_action(index, songs.to_vec(), here);
             }
         }
-        let width = (rect.right() - x).min(300.0);
-        if width > 110.0 {
-            let filter = Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.right_bottom() - vec2(0.0, 1.0));
-            widgets::vline(ui, rect, filter.left() - 1.0, palette);
-            self.draw_filter(ui, filter, palette);
-        }
-        widgets::hline(ui, rect, rect.bottom() - 1.0, palette);
+        x
     }
 
-    /// The missing songs are a list to take shopping, not one to play.
-    fn draw_missing_actions(&mut self, ui: &mut Ui, rect: Rect, base: &[usize], palette: &Palette) -> f32 {
-        // What the filter leaves is what is exported.
-        let rows: Vec<usize> = if self.list.page.as_ref() == Some(&Page::Missing) && !self.list.filter.is_empty() {
-            self.list.rows.iter().filter_map(|row| base.get(*row)).copied().collect()
-        } else {
-            base.to_vec()
-        };
-        let play = Action::Play { tracks: rows.clone(), at: 0, origin: self.page_origin(), shuffle: false };
+    /// The songs a page's buttons act on: what a filter or another order
+    /// leaves of its list, or else all of it.
+    fn shown_songs(&self, base: &[usize]) -> Vec<usize> {
+        if self.list.untouched() {
+            return self.page_songs();
+        }
+        self.list.rows.iter().filter_map(|row| base.get(*row)).copied().collect()
+    }
+
+    /// The missing songs are a list to take shopping.
+    fn missing_actions(&self, songs: &[usize]) -> Vec<Button> {
         let mut buttons = vec![
             (Icon::ListMusic, "Match a CSV", "Fill gaps from a CSV that lists your files", Action::FillFromCsv),
             (Icon::Folder, "Look in a folder", "Fill gaps from a folder of music", Action::FillFromFolder),
-            (Icon::Download, "Export CSV", "Save the list as a spreadsheet, with shop links", Action::Export(rows.clone(), "Missing songs".into())),
-            (Icon::Copy, "Copy", "Copy the list as text", Action::Copy(self.songs_as_text(&rows))),
+            (Icon::Download, "Export CSV", "Save the list as a spreadsheet, with shop links", Action::Export(songs.to_vec(), "Missing songs".into(), Format::Csv)),
+            (Icon::Copy, "Copy", "Copy the list as text", Action::Copy(self.songs_as_text(songs))),
         ];
         if self.wanted.tube {
+            let play = Action::Play { tracks: songs.to_vec(), at: 0, origin: self.page_origin(), shuffle: false };
             buttons.push((Icon::PlayFilled, "Play", "Play these from YouTube", play));
         }
+        buttons
+    }
+
+    /// Buttons from the left of a ruled strip, without their words where those
+    /// do not fit. Returns where they end.
+    fn draw_strip(&mut self, ui: &mut Ui, rect: Rect, buttons: Vec<Button>, ready: bool, palette: &Palette) -> f32 {
         let cell = |icon, name, label, words: bool| {
-            let cell = Cell::new(label).icon(icon).enabled(!rows.is_empty());
+            let cell = Cell::new(label).icon(icon).enabled(ready);
             if words { cell.text(name) } else { cell }
         };
         let full: f32 = buttons.iter().map(|(icon, name, label, _)| cell(*icon, name, label, true).width(ui) + 27.0).sum();
@@ -309,7 +361,7 @@ impl VelaApp {
             let cell = cell(icon, name, label, words);
             let width = if words { cell.width(ui) + 26.0 } else { ACTIONS + 6.0 };
             let place = Rect::from_min_size(pos2(x, rect.top()), vec2(width.ceil(), rect.height() - 1.0));
-            if cell.show(ui, place, ("missing-action", name), palette).clicked() {
+            if cell.show(ui, place, ("strip-action", name), palette).clicked() {
                 self.act(action);
             }
             x = place.right() + 1.0;
@@ -318,33 +370,26 @@ impl VelaApp {
         x
     }
 
-    fn page_action(&mut self, index: usize, page: &Page, base: &[usize], here: bool) {
+    fn page_action(&mut self, index: usize, songs: Vec<usize>, here: bool) {
         match index {
             0 if here => self.act(Action::Toggle),
-            0 => {
-                let tracks = if self.list.rows.is_empty() || self.list.page.as_ref() != Some(page) {
-                    base.to_vec()
-                } else {
-                    self.list.rows.iter().filter_map(|r| base.get(*r)).copied().collect()
-                };
-                self.act(Action::Play {
-                    tracks,
-                    at: 0,
-                    origin: self.page_origin(),
-                    shuffle: self.queue.shuffle_enabled(),
-                });
-            }
+            0 => self.act(Action::Play {
+                tracks: songs,
+                at: 0,
+                origin: self.page_origin(),
+                shuffle: self.queue.shuffle_enabled(),
+            }),
             1 => self.act(Action::Play {
-                tracks: base.to_vec(),
-                at: seed() as usize % base.len(),
+                at: seed() as usize % songs.len(),
+                tracks: songs,
                 origin: self.page_origin(),
                 shuffle: true,
             }),
             _ => {
                 // A spread through the list describes it better than its start.
-                let step = (base.len() / 20).max(1);
+                let step = (songs.len() / 20).max(1);
                 let offset = seed() as usize % step;
-                let seeds = base.iter().skip(offset).step_by(step).copied().collect();
+                let seeds = songs.iter().skip(offset).step_by(step).copied().collect();
                 self.act(Action::DriftFrom(seeds));
             }
         }
@@ -369,8 +414,8 @@ impl VelaApp {
 
     /// A ruled heading. Returns the band it sits in.
     pub(super) fn section_title(&self, ui: &mut Ui, title: &str, palette: &Palette) -> Rect {
-        ui.add_space(34.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+        ui.add_space(SECTION_GAP);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SECTION), Sense::hover());
         let area = content_rect(ui);
         widgets::hline(ui, rect, rect.top(), palette);
         let mark = Rect::from_center_size(pos2(area.left() + 5.0, rect.center().y), vec2(10.0, 10.0));
@@ -387,6 +432,16 @@ impl VelaApp {
         rect
     }
 
+    /// A ruled heading with a button at its end. Returns whether it was used.
+    pub(super) fn section_action(&self, ui: &mut Ui, title: &str, name: &str, label: &str, palette: &Palette) -> bool {
+        let heading = self.section_title(ui, title, palette);
+        let cell = Cell::new(label).text(name);
+        let left = heading.right() - (cell.width(ui) + 26.0).max(120.0);
+        let place = Rect::from_min_max(pos2(left, heading.top() + 1.0), heading.right_bottom() - vec2(0.0, 1.0));
+        widgets::vline(ui, heading, place.left() - 1.0, palette);
+        cell.show(ui, place, ("section", title), palette).clicked()
+    }
+
     /// A titled row of cells that scrolls sideways, with an optional page
     /// showing all of them.
     pub(super) fn draw_shelf(
@@ -400,14 +455,14 @@ impl VelaApp {
         if cards.is_empty() {
             return;
         }
-        let heading = self.section_title(ui, title, palette);
-        if let Some(page) = all {
-            let cell = heading.with_min_x(heading.right() - 120.0).with_min_y(heading.top() + 1.0);
-            let cell = cell.with_max_y(cell.bottom() - 1.0);
-            widgets::vline(ui, heading, cell.left() - 1.0, palette);
-            let label = format!("Show all: {title}");
-            if Cell::new(&label).text("Show all").show(ui, cell, ("all", title), palette).clicked() {
-                self.act(Action::Open(page));
+        match all {
+            Some(page) => {
+                if self.section_action(ui, title, "Show all", &format!("Show all: {title}"), palette) {
+                    self.act(Action::Open(page));
+                }
+            }
+            None => {
+                self.section_title(ui, title, palette);
             }
         }
         let width = 176.0;
@@ -433,8 +488,17 @@ impl VelaApp {
 
     pub(super) fn draw_card(&mut self, ui: &mut Ui, rect: Rect, card: &Card, palette: &Palette) {
         let id = ui.scope_id().with(("card", card.page.key()));
-        let response = ui.interact(rect, id, Sense::click());
+        let response = ui.interact(rect, id, Sense::click_and_drag());
         widgets::describe(&response, egui::Role::Button, &card.title);
+        if response.drag_started() {
+            let (tracks, label) = (self.tracks_of(&card.page), card.title.clone());
+            if !tracks.is_empty() {
+                response.dnd_set_drag_payload(DraggedTracks { tracks, rows: None, label });
+            }
+        }
+        if response.dragged() {
+            self.draw_drag_label(ui, palette);
+        }
         let hovered = ui.rect_contains_pointer(rect);
         let lit = hovered || response.has_focus();
         let cell = rect.with_max_x(rect.right() - 1.0);
@@ -556,15 +620,7 @@ impl VelaApp {
     }
 
     fn draw_grid_page(&mut self, ui: &mut Ui, palette: &Palette) {
-        let filter = if self.list.page.as_ref() == Some(&self.page) {
-            normalize(&self.list.filter)
-        } else {
-            self.list = ListState {
-                page: Some(self.page.clone()),
-                ..ListState::default()
-            };
-            String::new()
-        };
+        let filter = normalize(&self.list.filter);
         let keep = |name: &str| filter.is_empty() || normalize(name).contains(&filter);
         let by_name = |names: Vec<(String, usize)>| {
             let mut names: Vec<_> = names.into_iter().filter(|(name, _)| keep(name)).collect();

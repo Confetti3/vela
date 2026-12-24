@@ -311,6 +311,15 @@ mod tests {
     }
 
     #[test]
+    fn what_a_mac_leaves_beside_a_song_is_not_a_song() {
+        let folder = tempfile::tempdir().unwrap();
+        let music = folder.path().join("Music");
+        silence(&music.join("Ada/Harbour/01 - Yard.wav"), 3, None);
+        std::fs::write(music.join("Ada/Harbour/._01 - Yard.wav"), [0, 5, 0x16, 7]).unwrap();
+        assert_eq!(load(folder.path()).tracks.len(), 1);
+    }
+
+    #[test]
     fn a_folder_without_music_says_so() {
         let folder = tempfile::tempdir().unwrap();
         let read = |name: &str| {

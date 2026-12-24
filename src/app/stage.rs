@@ -28,7 +28,7 @@ impl VelaApp {
     }
 
     /// Take clicks and drags on the sea, and keep it moving until they are over.
-    pub(super) fn touch_sea(&mut self, ui: &Ui, rect: Rect) {
+    pub(super) fn touch_sea(&mut self, ui: &Ui, rect: Rect) -> egui::Response {
         let now = ui.input(|i| i.time) as f32;
         self.touches.retain(|touch| (0.0..TOUCH).contains(&(now - touch.born)));
         let sea = ui.interact(rect, ui.scope_id().with("sea"), Sense::click_and_drag());
@@ -47,6 +47,7 @@ impl VelaApp {
         if !self.touches.is_empty() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
+        sea
     }
 
     /// Always dark, and coloured by the cover.

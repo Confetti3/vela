@@ -8,7 +8,8 @@ use crate::files::{self, Haul};
 use crate::icons::{self, Icon};
 use crate::google::{Client, YouTube};
 use crate::import::{self, Account, List};
-use crate::export;
+use crate::export::{self, Format};
+use crate::m3u;
 use crate::store::Entry;
 use crate::wanted::{self, Found, Matcher, Row, Song};
 use crate::youtube::Match;
@@ -150,7 +151,7 @@ impl VelaApp {
             self.add_presets(&dropped);
         } else if let Some(path) = dropped.into_iter().next() {
             if path.is_dir() {
-                self.choose_music(path);
+                self.take_folder(path);
             } else if self.waiting.is_none() {
                 self.act(Action::Import(path));
             }
@@ -216,7 +217,7 @@ impl VelaApp {
         self.start("Choose a file", |_, _| {
             let picked = rfd::FileDialog::new()
                 .set_title("Import playlists")
-                .add_filter("Playlists", &["zip", "csv", "json"])
+                .add_filter("Playlists", &["zip", "csv", "json", "m3u8", "m3u"])
                 .pick_file();
             match picked {
                 Some(path) => Ok(News::Lists(import::read(&path)?, None)),
@@ -335,6 +336,10 @@ impl VelaApp {
     /// Take over lists the listener chose, and show what came of it.
     pub(super) fn bring_aboard(&mut self, lists: &[List]) {
         let (all, added, absent) = self.merge_lists(lists);
+        // Files a playlist points at outside the library.
+        let songs = lists.iter().flat_map(|list| &list.songs).filter(|song| !song.file.as_os_str().is_empty());
+        let links = songs.map(|song| files::Link { key: song.key(), path: song.file.clone(), seconds: song.seconds });
+        let absent = absent - self.fill(&Haul { links: links.collect(), ..Haul::default() });
         self.wanted.synced_at = Some(dates::now());
         self.save_wanted();
         let songs = widgets::count(all, "song");
@@ -378,7 +383,7 @@ impl VelaApp {
             .playlists
             .iter()
             .find(|playlist| playlist.stored.is_none() && normalize(&playlist.name) == plain)
-            .map(|playlist| (playlist.name.clone(), shelf::entries(&self.library, playlist)));
+            .map(|playlist| (playlist.name.clone(), shelf::entries(&self.library, &playlist.name)));
         self.store.merge(&list.name, &list.id, original, rows)
     }
 
@@ -389,7 +394,7 @@ impl VelaApp {
         let mut rows: Vec<usize> = listed
             .chain(liked)
             .copied()
-            .filter(|track| self.missing(*track))
+            .filter(|track| self.missing(*track) && self.library.tracks[*track].kept_out.is_none())
             .filter(|track| !self.wanted.skipped.contains(&self.library.tracks[*track].id))
             .collect::<HashSet<_>>()
             .into_iter()
@@ -527,13 +532,7 @@ impl VelaApp {
             return;
         }
         song.path = PathBuf::new();
-        if self.current() == Some(track) {
-            self.player.stop();
-        }
-        let gone: Vec<usize> = (0..self.queue.len()).rev().filter(|at| self.queue.tracks()[*at] == track).collect();
-        for at in gone {
-            self.queue.remove(at);
-        }
+        self.drop_from_queue(&HashSet::from([track]));
         self.save_wanted();
         self.reindex();
         self.persist();
@@ -595,21 +594,30 @@ impl VelaApp {
         tracks.iter().map(row).collect()
     }
 
-    pub(super) fn export(&mut self, tracks: &[usize], name: &str) {
+    pub(super) fn export(&mut self, tracks: &[usize], name: &str, format: Format) {
         let rows = self.export_rows(tracks);
+        let name = name.to_owned();
         let safe = |c: char| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c };
-        let file = format!("{}.csv", name.chars().map(safe).collect::<String>());
+        let (kind, extension) = match format {
+            Format::Csv => ("Spreadsheet", "csv"),
+            Format::M3u8 => ("Playlist", "m3u8"),
+        };
+        let file = format!("{}.{extension}", name.chars().map(safe).collect::<String>());
         self.start("Saving the list", move |_, _| {
             let picked = rfd::FileDialog::new()
                 .set_title("Export songs")
-                .add_filter("Spreadsheet", &["csv"])
+                .add_filter(kind, &[extension])
                 .set_file_name(file)
                 .save_file();
             let Some(path) = picked else {
                 return Ok(News::Nothing);
             };
             // The dialog has already asked about replacing a file.
-            std::fs::write(&path, wanted::to_csv(&rows)?)?;
+            let bytes = match format {
+                Format::Csv => wanted::to_csv(&rows)?,
+                Format::M3u8 => m3u::write(&path, &name, &rows).into_bytes(),
+            };
+            std::fs::write(&path, bytes)?;
             Ok(News::Saved(path))
         });
     }
@@ -638,7 +646,7 @@ impl VelaApp {
         for playlist in &self.playlists {
             let stored = self.store.playlists.iter().find(|stored| Some(stored.id) == playlist.stored);
             // A stored playlist has its own order, with songs not shown here.
-            let entries = stored.map_or_else(|| shelf::entries(&self.library, playlist), |stored| stored.entries.clone());
+            let entries = stored.map_or_else(|| shelf::entries(&self.library, &playlist.name), |stored| stored.entries.clone());
             out.push((playlist.name.clone(), entries.iter().filter_map(|e| entry(&e.track, e.at)).collect()));
         }
         out.retain(|(_, entries)| !entries.is_empty());
@@ -751,7 +759,7 @@ impl VelaApp {
         let width = rect.width() - 120.0;
         let title = if over { "Let go to import" } else { "Drop a file, or click to choose" };
         widgets::text(ui, pos2(x, rect.center().y - 12.0), title, theme::display(22.0), palette.text, width);
-        widgets::text(ui, pos2(x, rect.center().y + 16.0), "Reads .zip, .csv and .json", theme::regular(14.0), palette.secondary, width);
+        widgets::text(ui, pos2(x, rect.center().y + 16.0), "Reads .zip, .csv, .json, .m3u and .m3u8", theme::regular(14.0), palette.secondary, width);
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.act(Action::ChooseFile);
         }
@@ -810,7 +818,7 @@ impl VelaApp {
             }
             let detail = "A spreadsheet with lengths, playlists and links to shops";
             if step(ui, None, "Buy what is missing", detail, Some((Icon::ShoppingCart, "Export CSV")), palette) {
-                self.act(Action::Export(self.missing_rows.clone(), "Missing songs".into()));
+                self.act(Action::Export(self.missing_rows.clone(), "Missing songs".into(), Format::Csv));
             }
         }
         if !self.wanted.skipped.is_empty() {

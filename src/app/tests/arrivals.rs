@@ -103,6 +103,7 @@ fn gaps_are_filled_by_files_from_anywhere_and_stay_filled() {
     silence(&bought, 200, Some(("Gone", "Stranger")));
     // "Lost" turns out to be a library file with a name nobody could match.
     let (six, inside) = (rig.track("Six"), rig.app.library.tracks[rig.track("Six")].path.clone());
+    silence(&inside, 60, None);
     let link = |key: &str, path: &Path| Link { key: format!("spotify:track:{key}"), path: path.to_owned(), seconds: 200 };
     let haul = Haul { links: vec![link("nobody", &bought), link("id3", &bought), link("id2", &inside)], files: 9, ..Haul::default() };
     let found = rig.app.fill(&haul);
@@ -128,6 +129,8 @@ fn gaps_are_filled_by_files_from_anywhere_and_stay_filled() {
     // A wrong file can be taken away again, also while it is in the queue.
     let gone_now = rig.track("Gone");
     assert_eq!(rig.app.library.tracks[gone_now].title, rig.app.library.tracks[gone].title);
+    rig.app.player.set_volume(0.0);
+    rig.app.settings.drift = false;
     rig.app.apply(Action::Enqueue(vec![six, gone_now]), &rig.ctx.clone());
     rig.app.unlink(gone_now);
     assert!(!rig.app.queue.tracks().contains(&gone_now));
@@ -296,6 +299,8 @@ fn any_song_can_be_heard_through_youtube_and_falls_back_to_its_file() {
     let mut rig = rig(Settings::default());
     let (one, two) = (rig.track("One"), rig.track("Two"));
     rig.app.queue.start_with_seed_at(one, &[one, two], 0, false, 1);
+    crate::files::tests::silence(&rig.app.library.tracks[one].path, 200, None);
+    rig.app.player.set_volume(0.0);
     rig.app.library.tracks[one].duration_seconds = 200;
     rig.app.resume_at = Some(12.0);
     assert_eq!(rig.app.sources(one), [Source::File]);

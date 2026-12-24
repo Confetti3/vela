@@ -1,38 +1,10 @@
-//! Precomputed, accent-insensitive search and deterministic library sorting.
+//! Precomputed, accent-insensitive search.
 //!
 //! The index is built once when the app starts. A keystroke then only scans
 //! compact normalized strings; it never reads audio or catalog files again.
 
 use crate::catalog::normalize;
 use crate::index::Library;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortMode {
-    Artist,
-    Album,
-    Title,
-    Duration,
-}
-
-impl SortMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Artist => "Artist",
-            Self::Album => "Album",
-            Self::Title => "Title",
-            Self::Duration => "Duration",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Artist => Self::Album,
-            Self::Album => Self::Title,
-            Self::Title => Self::Duration,
-            Self::Duration => Self::Artist,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 struct SearchEntry {
@@ -41,7 +13,6 @@ struct SearchEntry {
     normalized_artists: String,
     normalized_album: String,
     normalized_all: String,
-    duration_seconds: u64,
 }
 
 /// A read-only index over an already scanned library.
@@ -56,6 +27,7 @@ impl SearchIndex {
             .tracks
             .iter()
             .enumerate()
+            .filter(|(_, track)| track.kept_out.is_none())
             .map(|(track_index, track)| {
                 let normalized_title = normalize(&track.title);
                 let normalized_artists = normalize(&track.artists);
@@ -70,15 +42,10 @@ impl SearchIndex {
                     normalized_artists,
                     normalized_album,
                     normalized_all,
-                    duration_seconds: track.duration_seconds,
                 }
             })
             .collect();
         Self { entries }
-    }
-
-    pub(crate) fn update_duration(&mut self, index: usize, seconds: u64) {
-        self.entries[index].duration_seconds = seconds;
     }
 
     /// Find tracks containing every whitespace-separated query term. Exact
@@ -107,39 +74,6 @@ impl SearchIndex {
             .into_iter()
             .map(|(_, entry)| entry.track_index)
             .collect()
-    }
-
-    /// Sort track indices using the same normalized keys as search. The input
-    /// is never mutated, which makes playlist ordering easy to preserve.
-    pub fn sort(&self, indices: &[usize], mode: SortMode) -> Vec<usize> {
-        let mut keyed = indices
-            .iter()
-            .filter_map(|index| self.entries.get(*index).map(|entry| (entry, *index)))
-            .collect::<Vec<_>>();
-        keyed.sort_by(|(a, index_a), (b, index_b)| {
-            let ordering = match mode {
-                SortMode::Artist => a
-                    .normalized_artists
-                    .cmp(&b.normalized_artists)
-                    .then_with(|| a.normalized_album.cmp(&b.normalized_album))
-                    .then_with(|| a.normalized_title.cmp(&b.normalized_title)),
-                SortMode::Album => a
-                    .normalized_album
-                    .cmp(&b.normalized_album)
-                    .then_with(|| a.normalized_artists.cmp(&b.normalized_artists))
-                    .then_with(|| a.normalized_title.cmp(&b.normalized_title)),
-                SortMode::Title => a
-                    .normalized_title
-                    .cmp(&b.normalized_title)
-                    .then_with(|| a.normalized_artists.cmp(&b.normalized_artists)),
-                SortMode::Duration => a
-                    .duration_seconds
-                    .cmp(&b.duration_seconds)
-                    .then_with(|| a.normalized_title.cmp(&b.normalized_title)),
-            };
-            ordering.then_with(|| index_a.cmp(index_b))
-        });
-        keyed.into_iter().map(|(_, index)| index).collect()
     }
 }
 
@@ -202,14 +136,5 @@ mod tests {
         assert_eq!(index.search("bjork song"), vec![0]);
         assert_eq!(index.search("artist second"), vec![1]);
         assert!(index.search("   ").is_empty());
-    }
-
-    #[test]
-    fn sorting_does_not_mutate_the_source_list() {
-        let index = SearchIndex::new(&library());
-        let source = vec![0, 1];
-        let sorted = index.sort(&source, SortMode::Duration);
-        assert_eq!(sorted, vec![1, 0]);
-        assert_eq!(source, vec![0, 1]);
     }
 }

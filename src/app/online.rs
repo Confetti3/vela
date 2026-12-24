@@ -77,7 +77,8 @@ pub(super) fn keep_played(paths: &DataPaths, gigabytes: u32) {
 impl VelaApp {
     /// Everywhere a song can be heard from, best first.
     pub(super) fn sources(&self, track: usize) -> Vec<Source> {
-        let Some(song) = self.library.track(track) else { return Vec::new() };
+        // Kept out of everything, or no such song.
+        let Some(song) = self.library.track(track).filter(|song| song.kept_out.is_none()) else { return Vec::new() };
         let through = self.settings.through;
         let tube = !song.video.is_empty() || self.wanted.tube || through == Through::YouTube;
         let mut out = Vec::new();
@@ -105,6 +106,7 @@ impl VelaApp {
         let (active, at, before) = (self.is_active(), self.position(), self.current().and_then(|track| self.source(track)));
         self.settings.through = through;
         self.online.denied.clear();
+        self.retry_unreadable();
         self.refresh_sources();
         self.persist();
         if self.current().and_then(|track| self.source(track)) == before {

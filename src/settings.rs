@@ -6,6 +6,7 @@
 
 use crate::eq::EqSettings;
 use crate::mates::Mate;
+use crate::parts::Part;
 use crate::season::SeasonChoice;
 use crate::theme::{Accent, Theme};
 use anyhow::Result;
@@ -29,6 +30,7 @@ pub enum LibraryFilter {
     Playlists,
     Albums,
     Artists,
+    Folders,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -100,9 +102,15 @@ pub struct Settings {
     pub mate: Mate,
     pub zoom: f32,
     pub compact_rows: bool,
+    /// Parts of the window the listener does not use.
+    pub put_away: BTreeSet<Part>,
     /// Liked track ids, oldest like first.
     pub favorites: Vec<String>,
     pub liked_at: BTreeMap<String, i64>,
+    /// IDs of songs the listener does not want to hear or see.
+    pub hidden: BTreeSet<String>,
+    /// How many files that cannot be read the listener has been told of.
+    pub unreadable: usize,
     /// The exported Liked Songs have been merged into `favorites`.
     pub likes_imported: bool,
     pub eq: EqSettings,
@@ -159,8 +167,11 @@ impl Default for Settings {
             mate: Mate::default(),
             zoom: 1.0,
             compact_rows: false,
+            put_away: BTreeSet::new(),
             favorites: Vec::new(),
             liked_at: BTreeMap::new(),
+            hidden: BTreeSet::new(),
+            unreadable: 0,
             likes_imported: false,
             eq: EqSettings::default(),
             through: Through::default(),
@@ -208,6 +219,10 @@ impl Settings {
         });
         settings.sanitize();
         settings
+    }
+
+    pub fn shows(&self, part: Part) -> bool {
+        !self.put_away.contains(&part)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {

@@ -8,6 +8,15 @@ use walkdir::WalkDir;
 
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac", "opus"];
 
+/// Why a song stays out of the lists and the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptOut {
+    /// The listener does not want to hear it.
+    Hidden,
+    /// Its file holds no music Vela can read. Found out anew at each start.
+    Unreadable,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackRef {
     pub id: String,
@@ -26,12 +35,18 @@ pub struct TrackRef {
     pub added: Option<i64>,
     pub path: PathBuf,
     pub relative_path: PathBuf,
+    pub kept_out: Option<KeptOut>,
 }
 
 impl TrackRef {
     /// Known from an import, but not a file in the library.
     pub fn missing(&self) -> bool {
         self.path.as_os_str().is_empty()
+    }
+
+    /// A file that belongs in the library's lists.
+    pub fn here(&self) -> bool {
+        !self.missing() && self.kept_out.is_none()
     }
 
     pub fn search_text(&self) -> String {
@@ -116,6 +131,7 @@ impl Library {
                 added: None,
                 path: entry.path().to_path_buf(),
                 relative_path: relative,
+                kept_out: None,
             };
             if let Some(tracks) = unique_tracks
                 && let Some(index) = filename_index(&track.relative_path)
@@ -151,9 +167,10 @@ impl Library {
         self.rebuild_indices();
     }
 
-    /// Some export rows contain a date instead of a duration. Read the
-    /// exact file in the background so a cold drive cannot stall the UI.
-    pub fn probe_missing_durations(&self) -> std::sync::mpsc::Receiver<(usize, u64)> {
+    /// Some export rows contain a date instead of a duration, and a file that
+    /// is no music has none. Read those files in the background so a cold
+    /// drive cannot stall the UI.
+    pub fn probe_missing_durations(&self) -> std::sync::mpsc::Receiver<(usize, Result<u64>)> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let pending: Vec<_> = self
             .tracks
@@ -165,8 +182,7 @@ impl Library {
         if !pending.is_empty() {
             std::thread::spawn(move || {
                 for (index, path) in pending {
-                    let seconds = crate::player::probe_duration(&path).unwrap_or(0);
-                    if sender.send((index, seconds)).is_err() {
+                    if sender.send((index, crate::player::length(&path))).is_err() {
                         break;
                     }
                 }
@@ -305,7 +321,12 @@ impl Library {
     }
 }
 
+/// Judged by the name. A Mac leaves a `._Song.mp3` beside each song it copies
+/// to another system's drive, which holds notes about the file and no sound.
 pub(crate) fn is_audio(path: &Path) -> bool {
+    if path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"._")) {
+        return false;
+    }
     path.extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| {
@@ -391,7 +412,7 @@ mod tests {
         let mut library = Library::scan(temp.path(), None, Some(&tracks)).unwrap();
         assert_eq!(library.tracks[0].duration_seconds, 0);
         for (index, seconds) in library.probe_missing_durations() {
-            library.tracks[index].duration_seconds = seconds;
+            library.tracks[index].duration_seconds = seconds.unwrap_or(0);
         }
         let times: Vec<_> = library.tracks.iter().map(|t| t.duration_seconds).collect();
         assert_eq!(times, [1, 255, 0]);
