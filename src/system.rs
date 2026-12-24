@@ -7,7 +7,7 @@ use souvlaki::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray::Tray;
 
 /// Opens a folder or a web page the way a double click would.
@@ -109,9 +109,8 @@ pub fn reveal(file: &Path) {
     {
         use std::os::windows::process::CommandExt;
         let path = file.to_string_lossy();
-        // Explorer rejects the \\?\ form that canonicalize returns, and parses
-        // its own quoting.
-        let path = path.trim_start_matches(r"\\?\");
+        // Explorer parses its own quoting.
+        let path = plain(&path);
         let _ = std::process::Command::new(OPENER).raw_arg(format!("/select,\"{path}\"")).spawn();
     }
     #[cfg(target_os = "macos")]
@@ -119,6 +118,15 @@ pub fn reveal(file: &Path) {
     #[cfg(not(any(windows, target_os = "macos")))]
     if let Some(folder) = file.parent() {
         open_folder(folder);
+    }
+}
+
+/// A path without the \\?\ that canonicalize puts before it on Windows, which
+/// Explorer and the now-playing overlay reject.
+fn plain(path: &str) -> Cow<'_, str> {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).into(),
     }
 }
 
@@ -162,12 +170,33 @@ pub struct NowPlaying {
     pub playing: bool,
 }
 
+/// What other programs were last told, and when.
+struct Shown {
+    now: NowPlaying,
+    at: Instant,
+}
+
+impl Shown {
+    /// Where they think the song is after this long: they let it run by itself.
+    fn expected(&self, after: Duration) -> f32 {
+        self.now.position + if self.now.playing { after.as_secs_f32() } else { 0.0 }
+    }
+
+    /// Whether they have to be told again. Windows wants to hear the position
+    /// every few seconds, for programs that only read the last one.
+    fn is_stale(&self, now: &NowPlaying, after: Duration) -> bool {
+        self.now.playing != now.playing
+            || (self.expected(after) - now.position).abs() > 1.0
+            || (cfg!(windows) && now.playing && after > Duration::from_secs(4))
+    }
+}
+
 #[derive(Default)]
 pub struct System {
     controls: Option<MediaControls>,
     tray: Tray,
     receiver: Option<Receiver<Command>>,
-    shown: Option<NowPlaying>,
+    shown: Option<Shown>,
 }
 
 impl System {
@@ -195,7 +224,7 @@ impl System {
     }
 
     /// Update the system only on a real change. Position runs by itself, so
-    /// only a jump counts.
+    /// only a jump or a song that waits for its sound counts.
     pub fn publish(&mut self, now: Option<NowPlaying>) {
         let Some(controls) = &mut self.controls else {
             return;
@@ -210,24 +239,27 @@ impl System {
         let changed = self
             .shown
             .as_ref()
-            .is_none_or(|old| old.track != now.track || old.duration != now.duration);
+            .is_none_or(|old| old.now.track != now.track || old.now.duration != now.duration);
         if changed {
             let cover = now
                 .cover
                 .as_ref()
-                .map(|path| format!("file://{}", path.display()));
-            let _ = controls.set_metadata(MediaMetadata {
+                .map(|path| format!("file://{}", plain(&path.to_string_lossy())));
+            let mut about = MediaMetadata {
                 title: Some(&now.title),
                 artist: Some(&now.artist),
                 album: Some(&now.album),
                 cover_url: cover.as_deref(),
                 duration: Some(Duration::from_secs_f32(now.duration.max(0.0))),
-            });
+            };
+            // Windows takes nothing at all when it cannot read the cover.
+            if controls.set_metadata(about.clone()).is_err() {
+                about.cover_url = None;
+                let _ = controls.set_metadata(about);
+            }
             self.tray.say(&format!("{}\n{}", now.title, now.artist));
         }
-        let moved = self.shown.as_ref().is_none_or(|old| {
-            old.playing != now.playing || (old.position - now.position).abs() > 3.0
-        });
+        let moved = self.shown.as_ref().is_none_or(|old| old.is_stale(&now, old.at.elapsed()));
         if changed || moved {
             let progress = Some(MediaPosition(Duration::from_secs_f32(
                 now.position.max(0.0),
@@ -237,12 +269,7 @@ impl System {
             } else {
                 MediaPlayback::Paused { progress }
             });
-            self.shown = Some(now);
-        } else if let Some(old) = &mut self.shown
-            && now.playing
-            && now.position - old.position > 1.0
-        {
-            old.position = now.position;
+            self.shown = Some(Shown { now, at: Instant::now() });
         }
     }
 }
@@ -381,5 +408,47 @@ mod tray {
                 let _ = icon.set_tooltip(Some(text.chars().take(120).collect::<String>()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(position: f32, playing: bool) -> NowPlaying {
+        NowPlaying {
+            track: 0,
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            cover: None,
+            duration: 200.0,
+            position,
+            playing,
+        }
+    }
+
+    #[test]
+    fn paths_are_plain_for_other_programs() {
+        assert_eq!(plain(r"\\?\D:\Music\a.jpg"), r"D:\Music\a.jpg");
+        assert_eq!(plain(r"\\?\UNC\nas\music\a.jpg"), r"\\nas\music\a.jpg");
+        assert_eq!(plain(r"\\nas\music\a.jpg"), r"\\nas\music\a.jpg");
+        assert_eq!(plain("/home/me/a.jpg"), "/home/me/a.jpg");
+    }
+
+    #[test]
+    fn position_is_told_again_only_when_it_is_off() {
+        let second = Duration::from_secs;
+        let shown = |position, playing| Shown { now: song(position, playing), at: Instant::now() };
+        // It runs along by itself.
+        assert!(!shown(10.0, true).is_stale(&song(12.0, true), second(2)));
+        assert!(!shown(10.0, false).is_stale(&song(10.0, false), second(60)));
+        // Seeks both ways, a short one as well, and one while paused.
+        assert!(shown(10.0, true).is_stale(&song(14.0, true), second(2)));
+        assert!(shown(10.0, true).is_stale(&song(10.0, true), second(2)));
+        assert!(shown(10.0, false).is_stale(&song(30.0, false), second(2)));
+        // Pause and play.
+        assert!(shown(10.0, true).is_stale(&song(12.0, false), second(2)));
+        assert!(shown(10.0, false).is_stale(&song(10.0, true), second(2)));
     }
 }

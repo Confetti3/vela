@@ -17,7 +17,7 @@ reg=next(pathlib.Path.home().glob('.cargo/registry/src/*')); seen={}; texts={}; 
 for l in tree.splitlines():
     l=l.replace(' (*)','').replace(' (proc-macro)',''); p,lic,rep=(l.split('|')+['',''])[:3]; name,ver=p.split()[:2]
     if name=='vela' or (name,ver) in seen: continue
-    seen[(name,ver)]=(lic,rep); d=reg/f'{name}-{ver[1:]}'
+    seen[(name,ver)]=(lic,rep); own=R/'vendor'/name; d=own if own.is_dir() else reg/f'{name}-{ver[1:]}'
     fs=[f for f in d.glob('*') if f.is_file() and re.match(r'(?i)(licen[sc]e|copying|notice|copyright|unlicense)',f.name)]
     if not fs: none.append(name)
     for f in fs: texts.setdefault(re.sub(r'\s+',' ',rd(f)),(rd(f),[]))[1].append(name)
